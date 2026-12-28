@@ -88,6 +88,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 	} else {
 		ir.TopSymbols, ir.RefSymbols = collectFileSymbols(file)
 		ir.Routes, ir.Tables = extractRoutesAndTables(file)
+		collectGoStateSurface(file, &ir, relPath, allowed)
 	}
 	pkgInitLits := collectPkgInitFuncLits(file)
 
@@ -119,6 +120,10 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 		}
 		if !isTest {
 			ir.Findings = append(ir.Findings, scanFuncPerf(relPath, display, n, body, results, aliases, allowed, isPkgInit, lineOf)...)
+			if fd, ok := n.(*ast.FuncDecl); ok {
+				lang.EmitFlagExplosion(&ir, "go", "go/flag-explosion", relPath, display, lineOf(fd.Pos()), countGoBoolParams(fd.Type.Params), allowed)
+				ir.Findings = append(ir.Findings, inspectGoUnguardedLock(relPath, name, display, body, allowed, lineOf)...)
+			}
 		}
 		startLn, endLn := lineOf(n.Pos()), lineOf(body.End())
 		fnLOC := endLn - startLn + 1

@@ -57,12 +57,15 @@ func ModuleOf(relPath string) string {
 }
 
 type pyWalker struct {
-	ir      *lang.FileIR
-	l       *gts.Language
-	src     []byte
-	relPath string
-	isTest  bool
-	allowed map[int]bool
+	ir           *lang.FileIR
+	l            *gts.Language
+	src          []byte
+	relPath      string
+	isTest       bool
+	allowed      map[int]bool
+	mutFields    int
+	remStores    int
+	asyncEntries int
 }
 
 func (w *pyWalker) walk(n *gts.Node, curClass string, decorators []*gts.Node) {
@@ -100,6 +103,14 @@ func (w *pyWalker) walk(n *gts.Node, curClass string, decorators []*gts.Node) {
 		if !w.isTest {
 			w.inspectExcept(n, curClass)
 		}
+	case "assignment":
+		if !w.isTest && isPyTopOrClassAssign(n, w.l) && isPyMutableValue(n.ChildByFieldName("right", w.l), w.l, w.src) {
+			w.mutFields++
+		}
+	case "call":
+		if !w.isTest && isPyAsyncSpawnCall(n.Text(w.src)) {
+			w.asyncEntries++
+		}
 	}
 	for i := 0; i < n.ChildCount(); i++ {
 		w.walk(n.Child(i), curClass, nil)
@@ -118,6 +129,9 @@ func (w *pyWalker) collectImportStmt(n *gts.Node) {
 		}
 		if spec != "" {
 			w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: spec, Runtime: true})
+			if !w.isTest && isPyRemoteStoreImport(spec) {
+				w.remStores++
+			}
 		}
 	}
 }
@@ -133,6 +147,9 @@ func (w *pyWalker) collectImportFromStmt(n *gts.Node) {
 	}
 	ln := int(n.StartPoint().Row) + 1
 	w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: base, Runtime: true})
+	if !w.isTest && isPyRemoteStoreImport(base) {
+		w.remStores++
+	}
 	// For relative `from . import foo` where module_name is only dots, also emit `.foo`.
 	if strings.Trim(base, ".") == "" {
 		for i := 0; i < n.NamedChildCount(); i++ {
@@ -252,9 +269,13 @@ func (w *pyWalker) inspectFunction(n *gts.Node, curClass string, decorators []*g
 		if rt := extractRouteFromDecorator(dec, w.l, w.src); rt != "" {
 			w.ir.Routes = append(w.ir.Routes, rt)
 		}
+		if !w.isTest && isPyAsyncDecorator(dec.Text(w.src)) {
+			w.asyncEntries++
+		}
 	}
 	if !w.isTest {
 		w.checkMutableDefaults(n.ChildByFieldName("parameters", w.l), display)
+		lang.EmitFlagExplosion(w.ir, "python", "python/flag-explosion", w.relPath, display, startLn, countPyBoolParams(n, w.l, w.src), w.allowed)
 	}
 }
 
@@ -401,5 +422,24 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 
 	w := &pyWalker{ir: &ir, l: tree.Language(), src: src, relPath: relPath, isTest: isTest, allowed: lang.AllowLines(src)}
 	w.walk(tree.RootNode(), "", nil)
+	lang.RecordStateSurface(&ir, w.mutFields, w.remStores, w.asyncEntries)
+	lang.EmitDualStateFinding(&ir, "python", "python/dual-state-fallback", relPath, w.allowed)
 	return ir
+}
+
+func isPyTopOrClassAssign(n *gts.Node, l *gts.Language) bool {
+	p := n.Parent()
+	if p == nil {
+		return false
+	}
+	if p.Type(l) == "expression_statement" {
+		p = p.Parent()
+		if p == nil {
+			return false
+		}
+	}
+	if p.Type(l) == "module" {
+		return true
+	}
+	return p.Type(l) == "block" && p.Parent() != nil && p.Parent().Type(l) == "class_definition"
 }

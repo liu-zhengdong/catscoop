@@ -51,6 +51,10 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
 | **Java·Spring** | `java/tx-no-rollback` | `warn` | `@Transactional` 未显式声明 `rollbackFor` |
 | **Java·Spring** | `java/wide-class` | `warn` | 类/实体字段数 ≥30 |
 | **Java·Spring** | `java/empty-catch` | `warn` | 空 `catch` 块静默吞异常 |
+| **Java / Go** | `*/unguarded-claim` | `warn` | `Set.add()` 占位后异步提交缺少 `RuntimeException/Throwable` 清理，或手动 `Lock()` 存在未解锁早退 |
+| **全语言** | `*/dual-state-fallback` | `warn` | 同文件同时维护远端状态（Redis/Lua/Etcd）与 ≥2 个本地可变并发容器（双写漂移与双持锁风险） |
+| **全语言** | `*/flag-explosion` | `warn` | 函数含 ≥3 个布尔开关参数（隐式状态机爆炸，覆盖 Go/Java/TS/Vue/Python/Rust/Swift） |
+| **全语言（模块级）** | `state-sprawl` 热点 | `info` | 跨文件聚合模块运行时可变态、远端态与异步驱动入口（拆文件无法隐藏状态机密度） |
 
 > 所有探针均支持在源码对应行或上一行添加 `// catscoop:allow <原因>` 进行有理由的显式豁免。
 

@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 8
+const AnalyzerVersion = 9
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family so cross-file imports (.ts <-> .vue <-> .js <-> .ets) unify cleanly.
@@ -65,6 +65,12 @@ type DupFingerprint struct {
 	Windows   []DupWindow `json:"w,omitempty"`
 }
 
+type StateSurface struct {
+	MutableFields int `json:"mf,omitempty"`
+	RemoteStores  int `json:"rs,omitempty"`
+	AsyncEntries  int `json:"ae,omitempty"`
+}
+
 // FileIR is the single canonical structural representation produced by every
 // language analyzer. Downstream graph, history, ratchet, and server packages
 // operate exclusively on FileIR without knowing language AST details.
@@ -84,9 +90,10 @@ type FileIR struct {
 	Routes      []string        `json:"rt,omitempty"`
 	Tables      []string        `json:"tbl,omitempty"`
 	ClassFields []ClassInfo     `json:"cls,omitempty"`
-	HookStates  int             `json:"hs,omitempty"`
-	HookRefs    int             `json:"hr,omitempty"`
-	HookEffects int             `json:"he,omitempty"`
+	HookStates   int             `json:"hs,omitempty"`
+	HookRefs     int             `json:"hr,omitempty"`
+	HookEffects  int             `json:"he,omitempty"`
+	StateSurface *StateSurface   `json:"ss,omitempty"`
 	TestCases   int             `json:"tc,omitempty"`
 	DebtMarkers int             `json:"debt,omitempty"`
 	TestSkips   int             `json:"skip,omitempty"`

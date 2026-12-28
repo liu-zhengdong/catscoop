@@ -131,6 +131,7 @@ type javaWalker struct {
 	isController     bool
 	classRoutePrefix string
 	seenRef          map[string]bool
+	state            lang.StateSurface
 }
 
 func (w *javaWalker) countSubBranches(n *gts.Node) int {
@@ -295,8 +296,13 @@ func (w *javaWalker) walkClass(n *gts.Node, loopDepth int) {
 		fields := 0
 		for i := 0; i < body.NamedChildCount(); i++ {
 			ch := body.NamedChild(i)
-			if ch.Type(w.l) == "field_declaration" && !isStaticFinalField(ch, w.l, w.src) {
-				fields++
+			if ch.Type(w.l) == "field_declaration" {
+				if !w.isTest {
+					w.state.AddField(classifyJavaField(ch, w.l, w.src))
+				}
+				if !isStaticFinalField(ch, w.l, w.src) {
+					fields++
+				}
 			}
 		}
 		ln := int(n.StartPoint().Row) + 1
@@ -375,8 +381,13 @@ func (w *javaWalker) inspectMethod(n *gts.Node, inInterface bool, curClass strin
 					txRollback = true
 				}
 			}
+			if javaAsyncAnnos[an] && !w.isTest {
+				w.state.AsyncEntries++
+			}
 		}
 	}
+	lang.EmitFlagExplosion(w.ir, "java", "java/flag-explosion", w.relPath, display, startLn, countJavaBoolParams(n, w.l, w.src), w.allowed)
+	w.inspectUnguardedClaim(body, display)
 	if hasTx && !inInterface && !w.isTest && !lang.IsAllowedLine(w.allowed, startLn) {
 		if !hasPublic {
 			w.ir.Findings = append(w.ir.Findings, lang.Finding{
@@ -479,6 +490,8 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 		seenRef: map[string]bool{},
 	}
 	w.walk(root, 0, false, "")
+	lang.RecordStateSurface(&ir, w.state.MutableFields, w.state.RemoteStores, w.state.AsyncEntries)
+	lang.EmitDualStateFinding(&ir, "java", "java/dual-state-fallback", relPath, w.allowed)
 
 	if w.isController && !isTest && !lang.IsAllowedLine(w.allowed, 1) {
 		for _, imp := range w.imports {

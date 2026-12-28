@@ -59,6 +59,7 @@ type swiftWalker struct {
 	isTest  bool
 	allowed map[int]bool
 	seenRef map[string]bool
+	state   lang.StateSurface
 }
 
 func (w *swiftWalker) walk(n *gts.Node, curType string) {
@@ -86,6 +87,14 @@ func (w *swiftWalker) walk(n *gts.Node, curType string) {
 		if !w.isTest {
 			w.inspectForceTry(n, curType)
 		}
+	case "property_declaration":
+		if !w.isTest {
+			w.state.AddField(classifySwiftProperty(n.Text(w.src)))
+		}
+	case "call_expression":
+		if !w.isTest && isSwiftAsyncTrigger(n.Text(w.src)) {
+			w.state.AsyncEntries++
+		}
 	case "type_identifier":
 		name := n.Text(w.src)
 		if len(name) > 1 && !w.seenRef[name] {
@@ -105,6 +114,10 @@ func (w *swiftWalker) collectImport(n *gts.Node) {
 		if ch.Type(w.l) == "identifier" {
 			if mod := strings.TrimSpace(ch.Text(w.src)); mod != "" {
 				w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: mod, Runtime: true})
+				if !w.isTest {
+					_, rem := classifySwiftProperty(mod)
+					w.state.AddField(false, rem)
+				}
 			}
 			return
 		}
@@ -212,6 +225,7 @@ func (w *swiftWalker) inspectFunction(n *gts.Node, curType string) {
 		w.ir.Functions = append(w.ir.Functions, lang.FuncInfo{
 			Name: fnName, DisplayName: display, Line: startLn, EndLine: endLn, LOC: fLOC, Branches: lang.CountSubBranches(body, w.l, branchNodes),
 		})
+		lang.EmitFlagExplosion(w.ir, "swift", "swift/flag-explosion", w.relPath, display, startLn, countSwiftBoolParams(n, w.l, w.src), w.allowed)
 	}
 }
 
@@ -298,5 +312,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 
 	w := &swiftWalker{ir: &ir, l: tree.Language(), src: src, relPath: relPath, isTest: isTest, allowed: lang.AllowLines(src), seenRef: map[string]bool{}}
 	w.walk(tree.RootNode(), "")
+	lang.RecordStateSurface(&ir, w.state.MutableFields, w.state.RemoteStores, w.state.AsyncEntries)
+	lang.EmitDualStateFinding(&ir, "swift", "swift/dual-state-fallback", relPath, w.allowed)
 	return ir
 }

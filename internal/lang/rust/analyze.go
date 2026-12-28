@@ -44,6 +44,7 @@ type rustWalker struct {
 	relPath string
 	isTest  bool
 	allowed map[int]bool
+	state   lang.StateSurface
 }
 
 func (w *rustWalker) walk(n *gts.Node, curType string, inTestMod bool) {
@@ -81,6 +82,14 @@ func (w *rustWalker) walk(n *gts.Node, curType string, inTestMod bool) {
 	case "macro_invocation":
 		if !w.isTest && !inTestMod {
 			w.inspectMacro(n, curType)
+		}
+	case "static_item":
+		if !w.isTest && !inTestMod {
+			w.state.AddField(classifyRustTypeText(n.Text(w.src)))
+		}
+	case "call_expression":
+		if !w.isTest && !inTestMod && isRustAsyncSpawn(n.Text(w.src)) {
+			w.state.AsyncEntries++
 		}
 	}
 	for i := 0; i < n.ChildCount(); i++ {
@@ -179,6 +188,7 @@ func (w *rustWalker) inspectFunction(n *gts.Node, curType string, inTestMod bool
 		w.ir.Functions = append(w.ir.Functions, lang.FuncInfo{
 			Name: fnName, DisplayName: display, Line: startLn, EndLine: endLn, LOC: fLOC, Branches: lang.CountSubBranches(body, w.l, branchNodes),
 		})
+		lang.EmitFlagExplosion(w.ir, "rust", "rust/flag-explosion", w.relPath, display, startLn, countRustBoolParams(n, w.l, w.src), w.allowed)
 	}
 	if body := n.ChildByFieldName("body", w.l); body != nil {
 		w.walk(body, curType, isTestFn)
@@ -199,8 +209,12 @@ func (w *rustWalker) inspectStruct(n *gts.Node, inTestMod bool) {
 	}
 	fields := 0
 	for i := 0; i < body.NamedChildCount(); i++ {
-		if body.NamedChild(i).Type(w.l) == "field_declaration" {
+		ch := body.NamedChild(i)
+		if ch.Type(w.l) == "field_declaration" {
 			fields++
+			if !w.isTest {
+				w.state.AddField(classifyRustTypeText(ch.Text(w.src)))
+			}
 		}
 	}
 	ln := int(n.StartPoint().Row) + 1
@@ -260,6 +274,10 @@ func (w *rustWalker) collectUseTree(n *gts.Node, prefix string, ln int) {
 		full := join(prefix, strings.TrimSpace(n.Text(w.src)))
 		if full != "" {
 			w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: full, Runtime: true})
+			if !w.isTest {
+				_, rem := classifyRustTypeText(full)
+				w.state.AddField(false, rem)
+			}
 		}
 	case "use_as_clause":
 		w.collectUseTree(n.ChildByFieldName("path", w.l), prefix, ln)
@@ -312,5 +330,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 
 	w := &rustWalker{ir: &ir, l: tree.Language(), src: src, relPath: relPath, isTest: isTest, allowed: lang.AllowLines(src)}
 	w.walk(tree.RootNode(), "", false)
+	lang.RecordStateSurface(&ir, w.state.MutableFields, w.state.RemoteStores, w.state.AsyncEntries)
+	lang.EmitDualStateFinding(&ir, "rust", "rust/dual-state-fallback", relPath, w.allowed)
 	return ir
 }

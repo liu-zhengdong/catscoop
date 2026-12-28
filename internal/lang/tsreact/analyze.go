@@ -169,6 +169,9 @@ type tsAnalyzer struct {
 	vueLeakCands  []vueLeakCand
 	starExports   int
 	anyTypeCount  int
+	mutFields     int
+	remStores     int
+	asyncEntries  int
 }
 
 func (a *tsAnalyzer) addImport(spec string, runtime bool, n *gts.Node) {
@@ -206,6 +209,9 @@ func (a *tsAnalyzer) collectImportStmt(n *gts.Node) {
 	spec := unquote(srcN.Text(a.src))
 	if spec == "vue" || strings.HasPrefix(spec, "@vue/") {
 		a.isVueFile = true
+	}
+	if !a.isTest && isTSRemoteStoreImport(spec) {
+		a.remStores++
 	}
 	isTypeOnly, hasRuntime := false, false
 	for i := 0; i < n.ChildCount(); i++ {
@@ -368,6 +374,10 @@ func (a *tsAnalyzer) walkNode(n *gts.Node) {
 		idx, before := len(a.ir.Functions), a.ir.Branches
 		a.ir.Functions = append(a.ir.Functions, lang.FuncInfo{Name: name, DisplayName: name, Line: startLn, EndLine: endLn, LOC: endLn - startLn + 1})
 		defer func() { a.ir.Functions[idx].Branches = a.ir.Branches - before }()
+		lang.EmitFlagExplosion(a.ir, a.langTag, "ts/flag-explosion", a.relPath, name, startLn, countTSBoolParams(n, a.l, a.src), a.allowed)
+	}
+	if t == "new_expression" && !a.isTest && isTSContainerAlloc(n, a.l, a.src) && isTSModuleOrClassScope(n, a.l) {
+		a.mutFields++
 	}
 	if t == "call_expression" {
 		a.inspectCall(n)
@@ -399,6 +409,9 @@ func (a *tsAnalyzer) inspectCall(n *gts.Node) {
 	}
 	if a.isVueFile && vueCleanupCalls[short] {
 		a.hasVueCleanup = true
+	}
+	if !a.isTest && tsAsyncSignals[short] {
+		a.asyncEntries++
 	}
 	ln := int(n.StartPoint().Row) + 1
 	if kind, ok := a.hookAliases[short]; ok {
@@ -455,6 +468,8 @@ func (a *tsAnalyzer) recordVueHook(short string, n *gts.Node, ln int) {
 }
 
 func (a *tsAnalyzer) emitSummaryFindings() {
+	lang.RecordStateSurface(a.ir, a.mutFields, a.remStores, a.asyncEntries)
+	lang.EmitDualStateFinding(a.ir, a.langTag, "ts/dual-state-fallback", a.relPath, a.allowed)
 	if !a.hasVueCleanup {
 		for _, c := range a.vueLeakCands {
 			a.ir.Findings = append(a.ir.Findings, lang.Finding{

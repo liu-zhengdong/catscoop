@@ -23,7 +23,7 @@ import (
 )
 
 type HotspotItem struct {
-	Kind     string `json:"kind"` // func | react-state | wide-class
+	Kind     string `json:"kind"` // func | react-state | wide-class | state-sprawl
 	Lang     string `json:"lang"`
 	Path     string `json:"path"`
 	Line     int    `json:"line"`
@@ -293,6 +293,7 @@ func buildHeadArtifacts(files map[string]*lang.FileIR) ([]HotspotItem, []Monolit
 			}
 		}
 	}
+	hotspots = append(hotspots, collectStateSprawlHotspots(files)...)
 
 	sort.Slice(hotspots, func(i, j int) bool {
 		if hotspots[i].Score != hotspots[j].Score {
