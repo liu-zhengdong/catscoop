@@ -28,37 +28,59 @@ type RepoSpec struct {
 
 // MetricSpec defines metadata and optional derived arithmetic formula for a custom metric.
 type MetricSpec struct {
-	Key            string   `json:"key"`
-	Name           string   `json:"name"`
-	Short          string   `json:"short,omitempty"`
-	Desc           string   `json:"desc,omitempty"`
-	Unit           string   `json:"unit,omitempty"`
-	Color          string   `json:"color,omitempty"`
-	Direction      string   `json:"direction,omitempty"` // lower | higher | neutral
-	Threshold      *float64 `json:"threshold,omitempty"`
-	ThresholdLabel string   `json:"thresholdLabel,omitempty"`
-	Decimals       *int     `json:"decimals,omitempty"`
-	Expr           string   `json:"expr,omitempty"` // derived formula over built-in/custom metrics
-	Ratchet        bool     `json:"ratchet,omitempty"`
-	RatchetBuffer  float64  `json:"ratchetBuffer,omitempty"`
+	Key              string   `json:"key"`
+	Name             string   `json:"name"`
+	Short            string   `json:"short,omitempty"`
+	Desc             string   `json:"desc,omitempty"`
+	Unit             string   `json:"unit,omitempty"`
+	Color            string   `json:"color,omitempty"`
+	Direction        string   `json:"direction,omitempty"` // lower | higher | neutral
+	Threshold        *float64 `json:"threshold,omitempty"`
+	ThresholdLabel   string   `json:"thresholdLabel,omitempty"`
+	Decimals         *int     `json:"decimals,omitempty"`
+	Expr             string   `json:"expr,omitempty"`             // derived formula over built-in/custom metrics
+	Ratchet          bool     `json:"ratchet,omitempty"`          // enroll metric (and optional items) in ratchet
+	RatchetBuffer    float64  `json:"ratchetBuffer,omitempty"`    // absolute tolerance buffer
+	RatchetBufferPct float64  `json:"ratchetBufferPct,omitempty"` // relative tolerance buffer in percent (e.g. 5 = 5%)
+	Dense            bool     `json:"dense,omitempty"`            // computed automatically for formula/IR-backed metrics
 }
 
-// ProbeSpec defines a built-in cross-platform probe (glob_size | file_count)
-// or an executable command emitting JSON {"metrics": {...}, "findings": [...]}.
+// ProbeSpec defines a built-in cross-platform probe (ir_query | dep_guard | glob_size | file_count | web_entry_gzip)
+// or an executable command emitting JSON {"metrics": {...}, "items": {...}, "findings": [...]}.
 type ProbeSpec struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name,omitempty"`
-	Kind       string   `json:"kind,omitempty"`       // cmd (default) | glob_size | file_count | web_entry_gzip
+	Kind       string   `json:"kind,omitempty"`       // cmd (default) | glob_size | file_count | web_entry_gzip | ir_query | dep_guard
 	Cmd        string   `json:"cmd,omitempty"`        // Unix/default command when kind == cmd
 	CmdWin     string   `json:"cmdWin,omitempty"`     // Optional Windows command override
-	Metric     string   `json:"metric,omitempty"`     // Output metric key for glob_size | file_count | web_entry_gzip (JS)
+	Input      string   `json:"input,omitempty"`      // Optional cmd stdin payload: "" | "ir" (FileIR + Topology JSON)
+	Repeat     int      `json:"repeat,omitempty"`     // Optional cmd sample repeats (>1 takes per-key median)
+	Metric     string   `json:"metric,omitempty"`     // Output metric key for built-in probes
 	CSSMetric  string   `json:"cssMetric,omitempty"`  // Optional CSS gzip KB metric key for web_entry_gzip
 	Paths      []string `json:"paths,omitempty"`      // Relative glob patterns (or index.html path for web_entry_gzip)
+	Exclude    []string `json:"exclude,omitempty"`    // Optional exclude glob patterns for ir_query | dep_guard
+	Lang       string   `json:"lang,omitempty"`       // Optional language filter for ir_query | dep_guard (go|ts|java)
+	Module     string   `json:"module,omitempty"`     // Optional module prefix filter for ir_query
+	Scope      string   `json:"scope,omitempty"`      // Optional file scope: biz (default) | test | all
+	Field      string   `json:"field,omitempty"`      // Target IR/topology field for ir_query
+	Agg        string   `json:"agg,omitempty"`        // Aggregation for ir_query: sum (default) | count | max | avg | p95
+	GroupBy    string   `json:"groupBy,omitempty"`    // Optional entity breakdown for ir_query | dep_guard: file | module
+	RulePrefix string   `json:"rulePrefix,omitempty"` // Optional rule prefix filter for ir_query field=findings
+	Min        *float64 `json:"min,omitempty"`        // Optional minimum value filter for ir_query samples
+	From       []string `json:"from,omitempty"`       // Source file/module globs for dep_guard
+	Forbid     []string `json:"forbid,omitempty"`     // Forbidden target file/module/import globs for dep_guard
+	Rule       string   `json:"rule,omitempty"`       // Finding rule ID for dep_guard (default "dep/<id>")
+	Severity   string   `json:"severity,omitempty"`   // Finding severity filter/output: hard | warn | info
 	Unit       string   `json:"unit,omitempty"`       // glob_size unit: bytes | kb (default) | mb
 	MissingOK  bool     `json:"missingOk,omitempty"`  // Emit 0 instead of skipping when 0 files match
 	TimeoutSec int      `json:"timeoutSec,omitempty"` // Command timeout (default 15s)
 	RunOn      string   `json:"runOn,omitempty"`      // check | scan | both (default: both)
 	Stage      string   `json:"stage,omitempty"`      // local | ci | both (default: both)
+}
+
+// IsIRProbeKind reports whether a probe evaluates purely in memory from FileIR & OuterTopology.
+func IsIRProbeKind(kind string) bool {
+	return kind == "ir_query" || kind == "dep_guard"
 }
 
 // ViewSpec defines a declarative custom dashboard cabin composed of native UI blocks.
@@ -182,10 +204,47 @@ func normalizeSpec(spec *RepoSpec) {
 			p.Name = p.ID
 		}
 		switch strings.ToLower(strings.TrimSpace(p.Kind)) {
-		case "glob_size", "file_count", "web_entry_gzip":
+		case "glob_size", "file_count", "web_entry_gzip", "ir_query", "dep_guard":
 			p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
 		default:
 			p.Kind = "cmd"
+		}
+		p.Input = strings.ToLower(strings.TrimSpace(p.Input))
+		if p.Input != "ir" {
+			p.Input = ""
+		}
+		if p.Repeat < 1 {
+			p.Repeat = 1
+		} else if p.Repeat > 15 {
+			p.Repeat = 15
+		}
+		p.Lang = strings.ToLower(strings.TrimSpace(p.Lang))
+		if p.Lang == "tsx" {
+			p.Lang = "ts"
+		}
+		switch strings.ToLower(strings.TrimSpace(p.Scope)) {
+		case "test", "all":
+			p.Scope = strings.ToLower(strings.TrimSpace(p.Scope))
+		default:
+			p.Scope = "biz"
+		}
+		switch strings.ToLower(strings.TrimSpace(p.Agg)) {
+		case "count", "max", "avg", "p95":
+			p.Agg = strings.ToLower(strings.TrimSpace(p.Agg))
+		default:
+			p.Agg = "sum"
+		}
+		switch strings.ToLower(strings.TrimSpace(p.GroupBy)) {
+		case "file", "module":
+			p.GroupBy = strings.ToLower(strings.TrimSpace(p.GroupBy))
+		default:
+			p.GroupBy = ""
+		}
+		switch strings.ToLower(strings.TrimSpace(p.Severity)) {
+		case "hard", "warn", "info":
+			p.Severity = strings.ToLower(strings.TrimSpace(p.Severity))
+		default:
+			p.Severity = ""
 		}
 		switch strings.ToLower(strings.TrimSpace(p.Unit)) {
 		case "bytes", "b":
@@ -231,9 +290,28 @@ func (s *RepoSpec) Summary(hasFile bool) RepoSpecSummary {
 	if s == nil {
 		return RepoSpecSummary{}
 	}
+	irKeys := map[string]bool{}
+	for _, p := range s.Probes {
+		if IsIRProbeKind(p.Kind) {
+			k := strings.TrimSpace(p.Metric)
+			if k == "" {
+				k = p.ID
+			}
+			if k != "" {
+				irKeys[k] = true
+			}
+		}
+	}
+	metrics := make([]MetricSpec, len(s.Metrics))
+	for i, m := range s.Metrics {
+		if strings.TrimSpace(m.Expr) != "" || irKeys[m.Key] {
+			m.Dense = true
+		}
+		metrics[i] = m
+	}
 	return RepoSpecSummary{
 		HasFile:     hasFile,
-		Metrics:     s.Metrics,
+		Metrics:     metrics,
 		Views:       s.Views,
 		ProbesCount: len(s.Probes),
 	}

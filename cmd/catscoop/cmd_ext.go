@@ -17,15 +17,26 @@ import (
 )
 
 func runProbe(args []string) error {
-	if len(args) == 0 || args[0] != "run" {
-		return fmt.Errorf("用法：catscoop probe run [dir] [--save] [--commit HEAD] [--data ~/.catscoop/catscoop.db]")
+	if len(args) == 0 {
+		return fmt.Errorf("用法：catscoop probe run|verify [dir] [--stage all|local|ci] [--save|--runs 2 --strict --json]")
 	}
-	fs := flag.NewFlagSet("probe", flag.ExitOnError)
+	switch args[0] {
+	case "run":
+		return runProbeExec(args[1:])
+	case "verify":
+		return runProbeVerify(args[1:])
+	default:
+		return fmt.Errorf("未知 probe 子命令 %q（可选 run | verify）", args[0])
+	}
+}
+
+func runProbeExec(args []string) error {
+	fs := flag.NewFlagSet("probe run", flag.ExitOnError)
 	save := fs.Bool("save", false, "persist probe metrics to SQLite for the target commit")
 	stage := fs.String("stage", "all", "probe stage filter: all | local | ci")
 	commitRef := fs.String("commit", "HEAD", "git commit ref to attach saved metrics")
 	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
-	_ = parseFlexible(fs, args[1:])
+	_ = parseFlexible(fs, args)
 
 	dir := "."
 	if fs.NArg() > 0 {
@@ -53,6 +64,78 @@ func runProbe(args []string) error {
 	}
 	b, _ := json.MarshalIndent(res, "", "  ")
 	fmt.Println(string(b))
+	return nil
+}
+
+func runProbeVerify(args []string) error {
+	fs := flag.NewFlagSet("probe verify", flag.ExitOnError)
+	probeID := fs.String("id", "", "verify only a single probe ID")
+	runs := fs.Int("runs", 2, "repeat runs per probe to check determinism")
+	stage := fs.String("stage", "all", "probe stage filter: all | local | ci")
+	maxLocalMs := fs.Float64("max-local-ms", 1000, "latency budget (ms) for local-stage probes")
+	strict := fs.Bool("strict", false, "exit 1 when warnings are present")
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = parseFlexible(fs, args)
+
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	rep, err := engine.VerifyRepoSpec(dir, engine.VerifyOptions{
+		ProbeID:    *probeID,
+		Runs:       *runs,
+		Stage:      *stage,
+		MaxLocalMs: *maxLocalMs,
+	})
+	if err != nil {
+		return err
+	}
+	out, err := engine.FormatVerifyReport(rep, *asJSON)
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	if !rep.Passed || (*strict && rep.WarnCount > 0) {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func runSchema(args []string) error {
+	fs := flag.NewFlagSet("schema", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "output machine-readable JSON")
+	_ = parseFlexible(fs, args)
+
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	sc, err := engine.BuildRepoSchema(dir)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		b, err := json.MarshalIndent(sc, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("CatScoop Schema · %s\n", sc.RootDir)
+	fmt.Printf("  语言: %v · 外层模块 (%d): %s\n", sc.Langs, len(sc.Modules), strings.Join(sc.Modules, ", "))
+	fmt.Printf("  内置标量: %d 项 · IR 查询字段: %d 项（聚合: %s · 分组: %s）\n",
+		len(sc.BuiltinMetrics), len(sc.IRFields), strings.Join(sc.IRAggs, "|"), strings.Join(sc.IRGroupBy, "|"))
+	fmt.Printf("  公式函数: %s\n", strings.Join(sc.FormulaFuncs, "  "))
+	fmt.Println("  探针原语:")
+	for _, pk := range sc.ProbeKinds {
+		bf := "单点"
+		if pk.Backfill {
+			bf = "全历史回放"
+		}
+		fmt.Printf("    - %-14s [%s · %s] %s\n", pk.Kind, pk.Mode, bf, pk.Desc)
+	}
+	fmt.Println("  提示：运行 `catscoop schema --json` 获取完整机器可读菜单。")
 	return nil
 }
 
@@ -141,6 +224,9 @@ func runQuery(args []string) error {
 		"ratchet":  gate,
 		"hotspots": hot,
 		"findings": finds,
+	}
+	if len(scan.CustomItems) > 0 {
+		out["customItems"] = scan.CustomItems
 	}
 	b, _ := json.MarshalIndent(out, "", "  ")
 	fmt.Println(string(b))

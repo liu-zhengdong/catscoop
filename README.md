@@ -15,9 +15,11 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
   - **工程结构仓**：6 张核心 KPI + 9 项复杂度细项 + 5 项守恒量、连续提交者头像锚点趋势图、两层模块耦合拓扑下钻、5 切页热点（AST 红线 / 复杂度病灶 / 子系统增速 / 巨石文件 / 相似重复）。
   - **性能基准仓**：Go / Web 混合基准几何均值指数、任意提交对比与热路径明细（`catscoop bench record|import`）。
   - **进化闭环仓**：棘轮豁免余量条、确定性下一进化靶点 Top 12、高频修复热点与 AST 规则命中分布。
-- **人机共建原语（零编译、全文本随 Git 演进）**：
-  - **派生公式指标**：在 `.catscoop.json` 里用安全四则公式（`+ - * / ( )` + `min/max/abs/round`）组合已有指标，**自动回填全部历史提交曲线**。
-  - **跨平台探针 & 外部打点**：内置纯 Go 跨平台 `glob_size`（包体/产物体积）与 `file_count` 探针，Mac / Linux / Windows 行为完全一致；复杂逻辑支持任意脚本输出 `{"metrics": {...}, "findings": [...]}`（可选 `cmdWin`），并按 `stage: local | ci | both` 分快慢档位；亦可用 `catscoop metric push key=val` 外部打点。
+- **人机共建完整指标基建（零编译、全文本随 Git 演进）**：
+  - **派生与时序窗口公式**：在 `.catscoop.json` 中用安全公式（`+ - * / ( )` + `min/max/abs/round` + 历史窗口 `prev/base/delta/avg`）组合已有指标，**自动回填全部历史提交曲线**。
+  - **零脚本纯内存 IR 查询与架构边界守卫**：内置 `ir_query`（按路径/语言/模块/阈值对已解析 `FileIR` 与拓扑做 `sum/count/max/avg/p95` 聚合与 `groupBy` 实体拆分）和 `dep_guard`（声明式架构禁连边，直出指标与 `findings`），复用 `blob_ir` 缓存自动全历史回放，`judge --against` 纯内存双端对账。
+  - **跨平台产物探针、IR 管道、降噪与实体级棘轮**：内置 `glob_size` / `file_count` / `web_entry_gzip`；`cmd` 探针支持 `input: "ir"` 直接从 stdin 读取已解析 `FileIR + Topology` JSON、`repeat: N` 多次采样取中位数、`ratchetBufferPct` 相对容差，以及返回 `items` 开启「老实体冻住、新实体卡线」的实体级存量豁免棘轮（兼容三方无冲突单调合并）。
+  - **菜单自发现 & 尺子体检**：`catscoop schema --json` 吐出当前仓真实模块、内置标量、IR 字段与探针原语；`catscoop probe verify` 连跑检验公式合法性、确定性漂移与本地耗时预算，防止造出慢或飘的假尺子。
   - **本机 + 流水线双端合一**：开发者本机 `catscoop check` 毫秒级离线零污染；流水线跑 `catscoop check --ci --format github --base origin/main --summary-file "$GITHUB_STEP_SUMMARY" --push "$CATSCOOP_URL"`，同时给出 PR 行级标红、Markdown 摘要并把指标与 CI 耗时回传团队自托管看板（支持 `CATSCOOP_TOKEN` Bearer 鉴权）。
   - **声明式专属看板**：通过 `.catscoop.json`（或 `.catscoop/views/*.json`）组合 `kpi_strip`、`trend_chart`、`findings`、`hotspots` 原生积木，刷新页面顶栏立刻长出新监控仓。
   - **一键交付 Agent 协议**：`catscoop skill --install` 将共建与 RSI 操作规约写入 `.agents/skills/catscoop/SKILL.md`，任何编码 Agent 读完即会按用户反馈加指标、拼看板、跑棘轮。
@@ -140,6 +142,12 @@ catscoop skill --install /path/to/repo
 
 # 让 Agent 毫秒级读取全仓指标、自定义指标、棘轮余量与热点
 catscoop query /path/to/repo
+
+# 让 Agent 查看当前仓库真实模块、可用字段与探针原语菜单（写配置前必跑）
+catscoop schema /path/to/repo --json
+
+# 校验 .catscoop.json 公式语法、探针确定性漂移、本地耗时与元数据闭环
+catscoop probe verify /path/to/repo --runs 2
 
 # 运行 .catscoop.json 里的自定义探针并落库到当前 commit
 catscoop probe run /path/to/repo --save

@@ -18,14 +18,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liu-zhengdong/catscoop/internal/graph"
 	"github.com/liu-zhengdong/catscoop/internal/lang"
 	"github.com/liu-zhengdong/catscoop/internal/store"
 )
 
 // ProbeOutput is the minimal JSON contract emitted by any custom probe on stdout.
 type ProbeOutput struct {
-	Metrics  map[string]float64 `json:"metrics,omitempty"`
-	Findings []lang.Finding     `json:"findings,omitempty"`
+	Metrics  map[string]float64            `json:"metrics,omitempty"`
+	Items    map[string]map[string]float64 `json:"items,omitempty"`
+	Findings []lang.Finding                `json:"findings,omitempty"`
 }
 
 // ProbeRunSummary captures the execution metadata for a single probe.
@@ -37,17 +39,28 @@ type ProbeRunSummary struct {
 	Skipped      bool               `json:"skipped,omitempty"`
 	SkipReason   string             `json:"skipReason,omitempty"`
 	ElapsedMs    float64            `json:"elapsedMs"`
+	Samples      int                `json:"samples,omitempty"`
+	SpreadPct    float64            `json:"spreadPct,omitempty"`
 	Metrics      map[string]float64 `json:"metrics,omitempty"`
+	ItemCount    int                `json:"itemCount,omitempty"`
 	FindingCount int                `json:"findingCount"`
 	Error        string             `json:"error,omitempty"`
 }
 
-// ProbeRunResult aggregates all metrics and findings from configured probes.
+// ProbeRunResult aggregates all metrics, per-entity items, and findings from configured probes.
 type ProbeRunResult struct {
-	Stage    string             `json:"stage,omitempty"`
-	Runs     []ProbeRunSummary  `json:"runs"`
-	Metrics  map[string]float64 `json:"metrics"`
-	Findings []lang.Finding     `json:"findings,omitempty"`
+	Stage    string                        `json:"stage,omitempty"`
+	Runs     []ProbeRunSummary             `json:"runs"`
+	Metrics  map[string]float64            `json:"metrics"`
+	Items    map[string]map[string]float64 `json:"items,omitempty"`
+	Findings []lang.Finding                `json:"findings,omitempty"`
+}
+
+type irProbeStdinPayload struct {
+	RootDir  string                `json:"rootDir"`
+	Metrics  graph.SnapshotMetrics `json:"metrics"`
+	Topology graph.OuterTopology   `json:"topology"`
+	Files    []*lang.FileIR        `json:"files"`
 }
 
 // DetectStage determines whether we are running in local or ci mode.
@@ -66,14 +79,83 @@ func DetectStage(forceCI, forceLocal bool) string {
 
 // RunProbes executes matching probes in rootDir (mode: "check"|"scan"|"all", stage: "local"|"ci"|"all").
 func RunProbes(rootDir string, spec *RepoSpec, mode, stage string) (*ProbeRunResult, error) {
+	return runProbesInternal(rootDir, spec, mode, stage, nil, true)
+}
+
+func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan *WorkspaceScan, includeIR bool) (*ProbeRunResult, error) {
 	if stage == "" {
 		stage = DetectStage(false, false)
 	}
-	res := &ProbeRunResult{Stage: stage, Metrics: map[string]float64{}}
+	res := &ProbeRunResult{
+		Stage:   stage,
+		Metrics: map[string]float64{},
+		Items:   map[string]map[string]float64{},
+	}
 	if spec == nil || len(spec.Probes) == 0 {
 		return res, nil
 	}
+
+	var cachedIRJSON []byte
+	var cachedEdgesBiz, cachedEdgesAll []graph.FileImportEdge
+	hasBizEdges, hasAllEdges := false, false
+	ensureScan := func() (*WorkspaceScan, error) {
+		if scan != nil {
+			return scan, nil
+		}
+		var err error
+		scan, err = ScanWorkspace(rootDir)
+		return scan, err
+	}
+	getIRStdin := func() ([]byte, error) {
+		if len(cachedIRJSON) > 0 {
+			return cachedIRJSON, nil
+		}
+		sc, err := ensureScan()
+		if err != nil {
+			return nil, err
+		}
+		files := make([]*lang.FileIR, 0, len(sc.Files))
+		for _, ir := range sc.Files {
+			if ir != nil {
+				files = append(files, ir)
+			}
+		}
+		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+		b, err := json.Marshal(irProbeStdinPayload{
+			RootDir:  sc.RootDir,
+			Metrics:  sc.Metrics,
+			Topology: sc.OuterTopology,
+			Files:    files,
+		})
+		if err != nil {
+			return nil, err
+		}
+		cachedIRJSON = b
+		return cachedIRJSON, nil
+	}
+	getEdges := func(includeTests bool) ([]graph.FileImportEdge, error) {
+		sc, err := ensureScan()
+		if err != nil {
+			return nil, err
+		}
+		if includeTests {
+			if !hasAllEdges {
+				cachedEdgesAll = graph.CollectFileImportEdges(sc.Files, true)
+				hasAllEdges = true
+			}
+			return cachedEdgesAll, nil
+		}
+		if !hasBizEdges {
+			cachedEdgesBiz = graph.CollectFileImportEdges(sc.Files, false)
+			hasBizEdges = true
+		}
+		return cachedEdgesBiz, nil
+	}
+
 	for _, p := range spec.Probes {
+		if !includeIR && IsIRProbeKind(p.Kind) {
+			continue
+		}
 		if mode != "" && mode != "all" && p.RunOn != "both" && p.RunOn != mode {
 			continue
 		}
@@ -90,8 +172,47 @@ func RunProbes(rootDir string, spec *RepoSpec, mode, stage string) (*ProbeRunRes
 			continue
 		}
 		t0 := time.Now()
-		out, skipped, skipReason, err := execSingleProbe(rootDir, p)
+		var out *ProbeOutput
+		var skipped bool
+		var skipReason string
+		var samples int
+		var spreadPct float64
+		var err error
+
+		switch p.Kind {
+		case "ir_query":
+			sc, scErr := ensureScan()
+			if scErr != nil {
+				err = scErr
+			} else {
+				out, err = evalIRQueryProbe(sc.Files, sc.OuterTopology, p)
+			}
+		case "dep_guard":
+			edges, eErr := getEdges(p.Scope != "biz")
+			if eErr != nil {
+				err = eErr
+			} else {
+				out = evalDepGuardProbe(edges, p)
+			}
+		case "glob_size":
+			out, skipped, skipReason, err = execGlobSizeProbe(rootDir, p)
+		case "file_count":
+			out, skipped, skipReason, err = execFileCountProbe(rootDir, p)
+		case "web_entry_gzip":
+			out, skipped, skipReason, err = execWebEntryGzipProbe(rootDir, p)
+		default:
+			var stdinData []byte
+			if p.Input == "ir" {
+				stdinData, err = getIRStdin()
+			}
+			if err == nil {
+				out, skipped, skipReason, samples, spreadPct, err = execCmdProbeRepeated(rootDir, p, stdinData)
+			}
+		}
+
 		summary.ElapsedMs = float64(time.Since(t0).Microseconds()) / 1000.0
+		summary.Samples = samples
+		summary.SpreadPct = spreadPct
 		if err != nil {
 			summary.Error = err.Error()
 			res.Runs = append(res.Runs, summary)
@@ -103,38 +224,72 @@ func RunProbes(rootDir string, spec *RepoSpec, mode, stage string) (*ProbeRunRes
 			res.Runs = append(res.Runs, summary)
 			continue
 		}
+		mergeProbeOutput(res, p, out)
 		summary.Metrics = out.Metrics
 		summary.FindingCount = len(out.Findings)
+		for _, m := range out.Items {
+			summary.ItemCount += len(m)
+		}
 		res.Runs = append(res.Runs, summary)
-		for k, v := range out.Metrics {
-			res.Metrics[k] = v
-		}
-		for _, f := range out.Findings {
-			if f.Rule == "" {
-				f.Rule = "probe/" + p.ID
-			}
-			if f.Severity == "" {
-				f.Severity = lang.SeverityWarn
-			}
-			if f.Lang == "" {
-				f.Lang = "custom"
-			}
-			res.Findings = append(res.Findings, f)
-		}
 	}
 	return res, nil
 }
 
-func execSingleProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string, error) {
-	switch p.Kind {
-	case "glob_size":
-		return execGlobSizeProbe(rootDir, p)
-	case "file_count":
-		return execFileCountProbe(rootDir, p)
-	case "web_entry_gzip":
-		return execWebEntryGzipProbe(rootDir, p)
-	default:
-		return execCmdProbe(rootDir, p)
+func mergeProbeOutput(res *ProbeRunResult, p ProbeSpec, out *ProbeOutput) {
+	if out == nil {
+		return
+	}
+	if res.Metrics == nil {
+		res.Metrics = map[string]float64{}
+	}
+	if res.Items == nil {
+		res.Items = map[string]map[string]float64{}
+	}
+	for k, v := range out.Metrics {
+		res.Metrics[k] = v
+	}
+	for mk, entMap := range out.Items {
+		if entMap == nil {
+			continue
+		}
+		dst := res.Items[mk]
+		if dst == nil {
+			dst = make(map[string]float64, len(entMap))
+			res.Items[mk] = dst
+		}
+		var maxV float64
+		first := true
+		for ek, ev := range entMap {
+			dst[ek] = ev
+			if first || ev > maxV {
+				maxV = ev
+				first = false
+			}
+		}
+		// Ensure an items-only probe still produces a scalar series point for charts & summary.
+		if _, hasScalar := res.Metrics[mk]; !hasScalar {
+			val := 0.0
+			if !first {
+				val = math.Round(maxV*1000) / 1000
+			}
+			res.Metrics[mk] = val
+			if out.Metrics == nil {
+				out.Metrics = map[string]float64{}
+			}
+			out.Metrics[mk] = val
+		}
+	}
+	for _, f := range out.Findings {
+		if f.Rule == "" {
+			f.Rule = "probe/" + p.ID
+		}
+		if f.Severity == "" {
+			f.Severity = lang.SeverityWarn
+		}
+		if f.Lang == "" {
+			f.Lang = "custom"
+		}
+		res.Findings = append(res.Findings, f)
 	}
 }
 
@@ -294,39 +449,150 @@ func matchGlobFiles(rootDir string, patterns []string) ([]string, int64, error) 
 }
 
 func matchDoublestar(pattern, target string) bool {
-	parts := strings.Split(pattern, "**")
-	if len(parts) == 2 {
-		prefix := strings.TrimSuffix(parts[0], "/")
-		suffix := strings.TrimPrefix(parts[1], "/")
-		if prefix != "" && target != prefix && !strings.HasPrefix(target, prefix+"/") {
-			return false
-		}
-		rest := target
-		if prefix != "" {
-			rest = strings.TrimPrefix(target, prefix+"/")
-		}
-		if suffix == "" {
-			return true
-		}
-		if ok, _ := path.Match(suffix, path.Base(rest)); ok && !strings.Contains(suffix, "/") {
-			return true
-		}
-		if ok, _ := path.Match(suffix, rest); ok {
-			return true
-		}
-		segs := strings.Split(rest, "/")
-		for i := range segs {
-			if ok, _ := path.Match(suffix, strings.Join(segs[i:], "/")); ok {
-				return true
-			}
-		}
-		return false
+	if !strings.Contains(pattern, "**") {
+		ok, _ := path.Match(pattern, target)
+		return ok
 	}
-	ok, _ := path.Match(pattern, target)
-	return ok
+	patSegs := strings.Split(pattern, "/")
+	tgtSegs := strings.Split(target, "/")
+	return matchSegs(patSegs, tgtSegs)
 }
 
-func execCmdProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string, error) {
+func matchSegs(pat, tgt []string) bool {
+	for len(pat) > 0 {
+		if pat[0] == "**" {
+			// Collapse consecutive "**" segments to keep matching linear.
+			for len(pat) > 1 && pat[1] == "**" {
+				pat = pat[1:]
+			}
+			if len(pat) == 1 {
+				return true
+			}
+			for i := 0; i <= len(tgt); i++ {
+				if matchSegs(pat[1:], tgt[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(tgt) == 0 {
+			return false
+		}
+		if strings.Contains(pat[0], "**") {
+			// Inline "**" inside a single segment (e.g. "a**b") behaves like wildcard across remaining path.
+			rest := strings.Join(tgt, "/")
+			pRest := strings.Join(pat, "/")
+			parts := strings.Split(pRest, "**")
+			pos := 0
+			for i, seg := range parts {
+				if seg == "" {
+					continue
+				}
+				idx := strings.Index(rest[pos:], seg)
+				if idx < 0 || (i == 0 && idx != 0) {
+					return false
+				}
+				pos += idx + len(seg)
+			}
+			return parts[len(parts)-1] == "" || strings.HasSuffix(rest, parts[len(parts)-1])
+		}
+		ok, _ := path.Match(pat[0], tgt[0])
+		if !ok {
+			return false
+		}
+		pat = pat[1:]
+		tgt = tgt[1:]
+	}
+	return len(tgt) == 0
+}
+
+func execCmdProbeRepeated(rootDir string, p ProbeSpec, stdinData []byte) (*ProbeOutput, bool, string, int, float64, error) {
+	repeat := p.Repeat
+	if repeat <= 1 {
+		out, skipped, reason, err := execCmdProbe(rootDir, p, stdinData)
+		return out, skipped, reason, 1, 0, err
+	}
+	metricSamples := map[string][]float64{}
+	itemSamples := map[string]map[string][]float64{}
+	var lastFindings []lang.Finding
+
+	for i := 0; i < repeat; i++ {
+		out, skipped, reason, err := execCmdProbe(rootDir, p, stdinData)
+		if err != nil {
+			return nil, false, "", i + 1, 0, err
+		}
+		if skipped {
+			return nil, true, reason, i + 1, 0, nil
+		}
+		for k, v := range out.Metrics {
+			metricSamples[k] = append(metricSamples[k], v)
+		}
+		for mk, em := range out.Items {
+			if itemSamples[mk] == nil {
+				itemSamples[mk] = map[string][]float64{}
+			}
+			for ek, ev := range em {
+				itemSamples[mk][ek] = append(itemSamples[mk][ek], ev)
+			}
+		}
+		lastFindings = out.Findings
+	}
+
+	agg := &ProbeOutput{
+		Metrics:  make(map[string]float64, len(metricSamples)),
+		Findings: lastFindings,
+	}
+	maxSpread := 0.0
+	for k, vals := range metricSamples {
+		med := medianFloat(vals)
+		agg.Metrics[k] = math.Round(med*1000) / 1000
+		if sp := sampleSpreadPct(vals, med); sp > maxSpread {
+			maxSpread = sp
+		}
+	}
+	if len(itemSamples) > 0 {
+		agg.Items = make(map[string]map[string]float64, len(itemSamples))
+		for mk, em := range itemSamples {
+			agg.Items[mk] = make(map[string]float64, len(em))
+			for ek, vals := range em {
+				med := medianFloat(vals)
+				agg.Items[mk][ek] = math.Round(med*1000) / 1000
+				if sp := sampleSpreadPct(vals, med); sp > maxSpread {
+					maxSpread = sp
+				}
+			}
+		}
+	}
+	return agg, false, "", repeat, math.Round(maxSpread*100) / 100, nil
+}
+
+func sampleSpreadPct(vals []float64, med float64) float64 {
+	if len(vals) < 2 {
+		return 0
+	}
+	lo, hi := vals[0], vals[0]
+	for _, v := range vals[1:] {
+		if v < lo {
+			lo = v
+		}
+		if v > hi {
+			hi = v
+		}
+	}
+	if hi-lo <= 1e-9 {
+		return 0
+	}
+	denom := math.Abs(med)
+	if denom < 1e-9 {
+		denom = math.Max(math.Abs(hi), math.Abs(lo))
+	}
+	if denom < 1e-9 {
+		return 0
+	}
+	return ((hi - lo) / denom) * 100.0
+}
+
+func execCmdProbe(rootDir string, p ProbeSpec, stdinData []byte) (*ProbeOutput, bool, string, error) {
 	cmdLine := strings.TrimSpace(p.Cmd)
 	if runtime.GOOS == "windows" && strings.TrimSpace(p.CmdWin) != "" {
 		cmdLine = strings.TrimSpace(p.CmdWin)
@@ -348,6 +614,10 @@ func execCmdProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string, erro
 		cmd = exec.CommandContext(ctx, "sh", "-c", cmdLine)
 	}
 	cmd.Dir = rootDir
+	if len(stdinData) > 0 {
+		cmd.Stdin = bytes.NewReader(stdinData)
+		cmd.Env = append(os.Environ(), "CATSCOOP_INPUT=ir", "CATSCOOP_ROOT="+rootDir)
+	}
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -372,13 +642,14 @@ func execCmdProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string, erro
 		if len(snippet) > 160 {
 			snippet = snippet[:160]
 		}
-		return nil, false, "", fmt.Errorf("输出不是合法 JSON（期望 {\"metrics\":{...},\"findings\":[...]}）：%w · stdout=%q", err, snippet)
+		return nil, false, "", fmt.Errorf("输出不是合法 JSON（期望 {\"metrics\":{...},\"items\":{...},\"findings\":[...]}）：%w · stdout=%q", err, snippet)
 	}
 	return &out, false, "", nil
 }
 
-// ApplyWorkspaceSpec loads .catscoop.json, runs configured probes (when runProbes is true),
-// merges probe findings into scan.Findings, and evaluates derived formulas into scan.CustomMetrics.
+// ApplyWorkspaceSpec loads .catscoop.json, evaluates pure in-memory IR probes (always),
+// optionally runs external probes (when runProbes is true), merges findings & items,
+// and evaluates derived formulas into scan.CustomMetrics.
 func ApplyWorkspaceSpec(scan *WorkspaceScan, runProbes bool, stage string) error {
 	spec, hasSpec, err := LoadRepoSpec(scan.RootDir)
 	if err != nil {
@@ -389,14 +660,27 @@ func ApplyWorkspaceSpec(scan *WorkspaceScan, runProbes bool, stage string) error
 	if scan.CustomMetrics == nil {
 		scan.CustomMetrics = map[string]float64{}
 	}
-	if runProbes && len(spec.Probes) > 0 {
-		pr, err := RunProbes(scan.RootDir, spec, "check", stage)
-		if err != nil {
-			return err
+	if scan.CustomItems == nil {
+		scan.CustomItems = map[string]map[string]float64{}
+	}
+	applyProbeResult := func(pr *ProbeRunResult) {
+		if pr == nil {
+			return
 		}
-		scan.ProbeRuns = pr.Runs
+		scan.ProbeRuns = append(scan.ProbeRuns, pr.Runs...)
 		for k, v := range pr.Metrics {
 			scan.CustomMetrics[k] = v
+		}
+		for mk, em := range pr.Items {
+			if em == nil {
+				continue
+			}
+			if scan.CustomItems[mk] == nil {
+				scan.CustomItems[mk] = make(map[string]float64, len(em))
+			}
+			for ek, ev := range em {
+				scan.CustomItems[mk][ek] = ev
+			}
 		}
 		if len(pr.Findings) > 0 {
 			scan.Findings = append(scan.Findings, pr.Findings...)
@@ -407,6 +691,21 @@ func ApplyWorkspaceSpec(scan *WorkspaceScan, runProbes bool, stage string) error
 			scan.Metrics.InfoFindings = info
 		}
 	}
+
+	// 1. Pure in-memory IR probes run unconditionally (so judge --against <ref> always compares them).
+	if len(spec.Probes) > 0 && len(scan.Files) > 0 {
+		applyProbeResult(EvalIRProbes(scan.Files, scan.OuterTopology, spec))
+	}
+
+	// 2. External/filesystem probes run only when requested.
+	if runProbes && len(spec.Probes) > 0 {
+		pr, err := runProbesInternal(scan.RootDir, spec, "check", stage, scan, false)
+		if err != nil {
+			return err
+		}
+		applyProbeResult(pr)
+	}
+
 	vars := BuiltinSnapshotMetricMap(scan.Metrics, scan.CustomMetrics)
 	for k, v := range EvalDerivedMetrics(vars, spec.Metrics) {
 		if _, exists := scan.CustomMetrics[k]; !exists {
@@ -416,12 +715,12 @@ func ApplyWorkspaceSpec(scan *WorkspaceScan, runProbes bool, stage string) error
 	return nil
 }
 
-func runScanHeadProbes(st *store.Store, repoID, absPath, headSHA string, headTS int64, findings *[]lang.Finding) {
+func runScanHeadProbes(st *store.Store, repoID, absPath, headSHA string, headTS int64, scan *WorkspaceScan, findings *[]lang.Finding) {
 	spec, _, err := LoadRepoSpec(absPath)
 	if err != nil || spec == nil || len(spec.Probes) == 0 {
 		return
 	}
-	pr, err := RunProbes(absPath, spec, "scan", DetectStage(false, false))
+	pr, err := runProbesInternal(absPath, spec, "scan", DetectStage(false, false), scan, false)
 	if err != nil {
 		return
 	}

@@ -51,6 +51,8 @@ export interface CustomMetricSpec {
   decimals?: number;
   expr?: string;
   ratchet?: boolean;
+  ratchetBufferPct?: number;
+  dense?: boolean;
 }
 
 export interface ViewBlockSpec {

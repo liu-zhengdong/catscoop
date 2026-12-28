@@ -8,9 +8,9 @@ CatScoop 是面向 **人机共建与 RSI（递归自进化）** 的工程度量 
 
 CatScoop 将边界切在最薄的四个正交原语上：
 1. **多语言 AST 底座**：内置 Go / TypeScript·React / Java 零编译结构分析、拓扑图、循环依赖、AST 红线、基准与 CI 时序。
-2. **自定义指标与探针（`.catscoop.json`）**：支持基于内置指标的四则派生公式（自动回填全部历史提交），以及遵循 Unix JSON 协议的任意可执行探针 / `metric push` 外部打点，与内置指标同路径进入曲线与病灶表。
-3. **单向物理棘轮（`.catscoop.ratchet.json`）**：内置结构指标与自定义指标共享同一单向门禁（只许变好、退步硬拦、`catscoop ratchet` 单向收紧），充当 Agent 递归自进化（RSI）的客观尺子。
-4. **声明式看板与 Agent 协议**：通过 `.catscoop.json` / `.catscoop/views/*.json` 组合内置渲染积木（`kpi_strip`、`trend_chart`、`findings`、`hotspots`），零编译动态长出专属监控仓；通过 `catscoop skill` 一键向任意编码 Agent 交付共建协议，人只提业务反馈，Agent 负责组合指标、拼看板与收紧尺子。
+2. **自定义指标与探针（`.catscoop.json`）**：形成「派生与时序窗口公式（`prev/base/delta/avg`）→ 零脚本纯内存 IR 查询与架构边界守卫（`ir_query` / `dep_guard`，全历史自动回放）→ 跨平台产物探针与外部命令探针（支持 `input:"ir"` stdin 喂入 `FileIR+Topology`、`repeat` 多次采样中位数、实体级 `items` 输出与 `metric push` 打点）」三档完整指标基建，与内置指标同路径进入曲线与病灶表。
+3. **单向物理棘轮（`.catscoop.ratchet.json`）**：内置结构指标、自定义标量指标与自定义实体级指标（`items` 存量豁免 + `itemLimit` 新实体红线 + `bufferPct` 相对噪声容差）共享同一单向门禁与三方无冲突单调合并驱动，充当 Agent 递归自进化（RSI）的客观尺子。
+4. **声明式看板、菜单与自检协议**：通过 `.catscoop.json` / `.catscoop/views/*.json` 组合内置渲染积木零编译动态长出专属监控仓；通过 `catscoop schema --json` 导出当前仓可用字段/模块/原语菜单、`catscoop probe verify` 连跑检验公式合法性、确定性漂移与本地耗时预算、`catscoop skill` 一键交付 Agent 共建协议。
 
 ## 调用方用法
 
@@ -23,8 +23,10 @@ catscoop ratchet  [dir] [--init] [--ci|--local]
 catscoop targets  [dir] [--top 12] [--json]
 catscoop judge    [dir] --against main [--format text|json|markdown]  # 退出码: 0=PROMOTE 1=REJECT 2=NOOP
 
-# 3. 自定义探针、外部打点与 Agent 查询
+# 3. 自定义探针、尺子体检、菜单导出与外部打点
+catscoop schema     [dir] [--json]
 catscoop probe run  [dir] [--save] [--commit HEAD]
+catscoop probe verify [dir] [--runs 2] [--strict] [--json]
 catscoop metric push [dir] binary_mb=18.2 cold_start_ms=420 [--commit HEAD]
 catscoop query      [dir] [--range 60]
 catscoop skill      [--install [dir]]
@@ -123,7 +125,7 @@ web/                     # React 19 + TypeScript + Vite + Lucide（统一指标�
 
 1. **统一结构与指标主路径**：内置 AST 指标、派生公式指标与外部探针指标共享同一指标命名空间、历史曲线（`CommitMetrics.Custom`）、单向棘轮（`.catscoop.ratchet.json`）与前端渲染组件，无双轨实现。
 2. **零代码执行实时重载视图**：`catscoop serve` 读取 `.catscoop.json` 的公式与声明式视图为纯 JSON 解析（不执行外部命令），Agent 修改配置文件后浏览器刷新即见新看板；外部 shell 探针仅在显式 CLI（`check` / `probe run` / `scan`）执行，防止 Web 侧意外触发不可信脚本。
-3. **安全确定性公式引擎**：派生公式使用无副作用的递归下降算术解析器（`+ - * / ( )` 与 `min/max/abs/round`），除零安全兜底，无 `eval` 与图灵完备 DSL 负担。
+3. **安全确定性公式引擎**：派生公式使用无副作用的递归下降算术解析器（`+ - * / ( )`、`min/max/abs/round` 与历史窗口函数 `prev/base/delta/avg`），除零安全兜底，无 `eval` 与图灵完备 DSL 负担。
 4. **内容寻址 Blob 缓存与分片加载**：`blob_ir(analyzer_ver, blob_sha)` 按 Git 哈希持久化；前端按仓、按模块、按分页拉取，避免巨石 JSON 阻塞首屏。
 5. **纯 Go 零 CGO**：标准库 `go/parser` + `gotreesitter`（`grammar_subset` 构建标签）+ `modernc.org/sqlite`，一条命令交叉编译 macOS / Linux / Windows 单二进制。
 

@@ -12,15 +12,16 @@ import (
 )
 
 type replayResult struct {
-	commitRows  []store.CommitRow
-	curFiles    map[string]*lang.FileIR
-	dup         *graph.DuplicationTracker
-	baseModLOC  map[string]int
-	headMetrics graph.SnapshotMetrics
-	headOuter   graph.OuterTopology
-	headInners  map[string]graph.InnerTopology
-	authors     []AuthorSummary
-	fixHotspots []FixHotspot
+	commitRows     []store.CommitRow
+	curFiles       map[string]*lang.FileIR
+	dup            *graph.DuplicationTracker
+	baseModLOC     map[string]int
+	headMetrics    graph.SnapshotMetrics
+	headOuter      graph.OuterTopology
+	headInners     map[string]graph.InnerTopology
+	headIRFindings []lang.Finding
+	authors        []AuthorSummary
+	fixHotspots    []FixHotspot
 }
 
 type churnPoint struct {
@@ -40,8 +41,19 @@ func replayCommitStream(
 	baseTree []treeEntry,
 	cached map[store.BlobCacheKey]*lang.FileIR,
 	docSizes map[string]int,
-	topoCfg *graph.TopologyConfig,
+	spec *RepoSpec,
 ) replayResult {
+	var topoCfg *graph.TopologyConfig
+	hasIRProbes := false
+	if spec != nil {
+		topoCfg = spec.Topology
+		for _, p := range spec.Probes {
+			if IsIRProbeKind(p.Kind) {
+				hasIRProbes = true
+				break
+			}
+		}
+	}
 	curFiles := make(map[string]*lang.FileIR, len(baseTree))
 	curBootDocs := map[string]int{}
 	dup := graph.NewDuplicationTracker()
@@ -74,6 +86,7 @@ func replayCommitStream(
 	var headOuter graph.OuterTopology
 	var headInners map[string]graph.InnerTopology
 	var headMetrics graph.SnapshotMetrics
+	var headIRFindings []lang.Finding
 
 	for idx, ev := range events {
 		adrChanged := false
@@ -104,6 +117,22 @@ func replayCommitStream(
 
 		isHead := idx == len(events)-1
 		snapM, outer, inners := graph.BuildSnapshot(curFiles, dup, isHead, topoCfg)
+		var irCustom map[string]float64
+		if hasIRProbes {
+			irRes := EvalIRProbes(curFiles, outer, spec)
+			if len(irRes.Metrics) > 0 {
+				irCustom = irRes.Metrics
+			}
+			if len(irRes.Findings) > 0 {
+				hard, warn, info := CountFindingsBySeverity(irRes.Findings)
+				snapM.HardFindings += hard
+				snapM.WarnFindings += warn
+				snapM.InfoFindings += info
+				if isHead {
+					headIRFindings = irRes.Findings
+				}
+			}
+		}
 		if idx == 0 {
 			baseLine = makeBaseline(snapM)
 		}
@@ -148,20 +177,22 @@ func replayCommitStream(
 				WsKB:    math.Round(float64(wsBytes)/1024.0*10) / 10,
 				CogTokK: cogTokK, Mass20: mass20, ChurnRate: churnRate, ReworkRate: reworkRate,
 				AdrChanged: adrChanged, AdrChanges20: adrChanges20, InnerFixes: innerFixes, LangTests: snapM.LangTests,
+				Custom: irCustom,
 			},
 		})
 	}
 
 	return replayResult{
-		commitRows:  commitRows,
-		curFiles:    curFiles,
-		dup:         dup,
-		baseModLOC:  baseModLOC,
-		headMetrics: headMetrics,
-		headOuter:   headOuter,
-		headInners:  headInners,
-		authors:     sortAuthors(authorMap),
-		fixHotspots: sortFixHotspots(fileChurn, curFiles),
+		commitRows:     commitRows,
+		curFiles:       curFiles,
+		dup:            dup,
+		baseModLOC:     baseModLOC,
+		headMetrics:    headMetrics,
+		headOuter:      headOuter,
+		headInners:     headInners,
+		headIRFindings: headIRFindings,
+		authors:        sortAuthors(authorMap),
+		fixHotspots:    sortFixHotspots(fileChurn, curFiles),
 	}
 }
 

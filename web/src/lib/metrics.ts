@@ -343,13 +343,13 @@ export function buildMetricCatalog(customSpecs?: CustomMetricSpec[]): Record<str
     if (!cs.key) return;
     const unit = cs.unit || "";
     const color = cs.color || CUSTOM_PALETTE[idx % CUSTOM_PALETTE.length];
-    const isSparse = !cs.expr;
+    const isSparse = !cs.expr && !cs.dense;
     const dir = cs.direction || "lower";
     out[cs.key] = {
       key: cs.key,
       name: cs.name || cs.key,
       short: cs.short || cs.name || cs.key,
-      desc: cs.desc || (cs.expr ? `公式：${cs.expr}` : "自定义探针/打点指标"),
+      desc: cs.desc || (cs.expr ? `公式：${cs.expr}` : cs.dense ? "IR 结构查询指标（全历史回放）" : "自定义探针/打点指标"),
       color,
       higherIsWorse: dir === "lower",
       higherIsGood: dir === "higher",
@@ -361,9 +361,11 @@ export function buildMetricCatalog(customSpecs?: CustomMetricSpec[]): Record<str
       sub: (_m, cnt) =>
         cs.expr
           ? `派生公式 · ${cs.ratchet ? "已入棘轮" : "自定义指标"}`
-          : cnt && cnt > 0
-            ? `已采集 ${cnt} 个节点${cs.ratchet ? " · 已入棘轮" : ""}`
-            : "运行 catscoop probe run --save 采集",
+          : cs.dense
+            ? `IR 结构指标 · ${cs.ratchet ? "已入棘轮" : "全历史回放"}`
+            : cnt && cnt > 0
+              ? `已采集 ${cnt} 个节点${cs.ratchet ? " · 已入棘轮" : ""}`
+              : "运行 catscoop probe run --save 采集",
     };
   });
   return out;

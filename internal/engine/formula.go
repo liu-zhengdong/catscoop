@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -90,7 +91,7 @@ func BuiltinSnapshotMetricMap(m graph.SnapshotMetrics, custom map[string]float64
 }
 
 // EvalDerivedMetrics evaluates all formula-backed MetricSpecs (up to 4 passes for chained refs)
-// and returns the computed key->value map.
+// and returns the computed key->value map. Window functions require commit history and are skipped here.
 func EvalDerivedMetrics(vars map[string]float64, specs []MetricSpec) map[string]float64 {
 	if len(specs) == 0 {
 		return nil
@@ -125,34 +126,51 @@ func EvalDerivedMetrics(vars map[string]float64, specs []MetricSpec) map[string]
 	return out
 }
 
-// ApplySpecToCommits overlays derived formula metrics onto every commit row.
+// ApplySpecToCommits overlays derived formula metrics (including history window functions
+// prev/base/delta/avg and up to 4 chained passes) onto every commit row.
 func ApplySpecToCommits(commits []store.CommitRow, spec *RepoSpec) {
-	if spec == nil || len(spec.Metrics) == 0 {
+	if spec == nil || len(spec.Metrics) == 0 || len(commits) == 0 {
 		return
 	}
-	hasExpr := false
+	var formulaSpecs []MetricSpec
 	for _, ms := range spec.Metrics {
-		if strings.TrimSpace(ms.Expr) != "" {
-			hasExpr = true
-			break
+		if ms.Key != "" && strings.TrimSpace(ms.Expr) != "" {
+			formulaSpecs = append(formulaSpecs, ms)
 		}
 	}
-	if !hasExpr {
+	if len(formulaSpecs) == 0 {
 		return
 	}
+
+	series := make([]map[string]float64, len(commits))
 	for i := range commits {
-		vars := BuiltinCommitMetricMap(commits[i].Metrics)
-		derived := EvalDerivedMetrics(vars, spec.Metrics)
-		if len(derived) == 0 {
-			continue
-		}
-		if commits[i].Metrics.Custom == nil {
-			commits[i].Metrics.Custom = make(map[string]float64, len(derived))
-		}
-		for k, v := range derived {
-			if _, exists := commits[i].Metrics.Custom[k]; !exists {
-				commits[i].Metrics.Custom[k] = v
+		series[i] = BuiltinCommitMetricMap(commits[i].Metrics)
+	}
+
+	for pass := 0; pass < 4; pass++ {
+		progressed := false
+		for _, ms := range formulaSpecs {
+			for i := range commits {
+				if commits[i].Metrics.Custom != nil {
+					if _, exists := commits[i].Metrics.Custom[ms.Key]; exists {
+						continue
+					}
+				}
+				val, err := evalFormulaWithSeries(ms.Expr, series, i)
+				if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
+					continue
+				}
+				val = math.Round(val*1000) / 1000
+				if commits[i].Metrics.Custom == nil {
+					commits[i].Metrics.Custom = map[string]float64{}
+				}
+				commits[i].Metrics.Custom[ms.Key] = val
+				series[i][ms.Key] = val
+				progressed = true
 			}
+		}
+		if !progressed {
+			break
 		}
 	}
 }
@@ -160,7 +178,7 @@ func ApplySpecToCommits(commits []store.CommitRow, spec *RepoSpec) {
 // EvalFormula parses and evaluates a safe arithmetic expression with variables and
 // helper functions min/max/abs/round. No side effects, division by zero returns 0.
 func EvalFormula(expr string, vars map[string]float64) (float64, error) {
-	p := &exprParser{src: expr, vars: vars}
+	p := &exprParser{src: expr, vars: vars, idx: -1}
 	v, err := p.parseAddSub()
 	if err != nil {
 		return 0, err
@@ -172,10 +190,46 @@ func EvalFormula(expr string, vars map[string]float64) (float64, error) {
 	return v, nil
 }
 
+func evalFormulaWithSeries(expr string, series []map[string]float64, idx int) (float64, error) {
+	p := &exprParser{src: expr, vars: series[idx], series: series, idx: idx}
+	v, err := p.parseAddSub()
+	if err != nil {
+		return 0, err
+	}
+	p.skipWS()
+	if p.pos < len(p.src) {
+		return 0, fmt.Errorf("unexpected token at %q", p.src[p.pos:])
+	}
+	return v, nil
+}
+
+// InspectFormula parses expr without executing it, returning referenced metric names,
+// whether time-series window functions (prev/base/delta/avg) are used, and any syntax error.
+func InspectFormula(expr string) (vars []string, usesWindow bool, err error) {
+	p := &exprParser{src: expr, dryRun: true, seenVars: map[string]bool{}}
+	if _, err = p.parseAddSub(); err != nil {
+		return nil, p.usesWindow, err
+	}
+	p.skipWS()
+	if p.pos < len(p.src) {
+		return nil, p.usesWindow, fmt.Errorf("unexpected token at %q", p.src[p.pos:])
+	}
+	for k := range p.seenVars {
+		vars = append(vars, k)
+	}
+	sort.Strings(vars)
+	return vars, p.usesWindow, nil
+}
+
 type exprParser struct {
-	src  string
-	pos  int
-	vars map[string]float64
+	src        string
+	pos        int
+	vars       map[string]float64
+	series     []map[string]float64
+	idx        int
+	dryRun     bool
+	seenVars   map[string]bool
+	usesWindow bool
 }
 
 func (p *exprParser) skipWS() {
@@ -283,13 +337,13 @@ func (p *exprParser) parsePrimary() (float64, error) {
 		return strconv.ParseFloat(p.src[start:p.pos], 64)
 	}
 	if isIdentStart(ch) {
-		start := p.pos
-		for p.pos < len(p.src) && isIdentPart(p.src[p.pos]) {
-			p.pos++
-		}
-		ident := p.src[start:p.pos]
+		ident := p.readIdent()
 		if p.peek() == '(' {
 			return p.parseFuncCall(ident)
+		}
+		if p.dryRun {
+			p.seenVars[ident] = true
+			return 1, nil
 		}
 		if v, ok := lookupMetricVar(p.vars, ident); ok {
 			return v, nil
@@ -299,8 +353,23 @@ func (p *exprParser) parsePrimary() (float64, error) {
 	return 0, fmt.Errorf("unexpected character %q", ch)
 }
 
+func (p *exprParser) readIdent() string {
+	p.skipWS()
+	start := p.pos
+	for p.pos < len(p.src) && isIdentPart(p.src[p.pos]) {
+		p.pos++
+	}
+	return p.src[start:p.pos]
+}
+
 func (p *exprParser) parseFuncCall(name string) (float64, error) {
 	p.pos++ // skip '('
+	low := strings.ToLower(name)
+	switch low {
+	case "prev", "base", "delta", "avg":
+		return p.parseWindowFunc(low)
+	}
+
 	var args []float64
 	if p.peek() != ')' {
 		for {
@@ -320,7 +389,7 @@ func (p *exprParser) parseFuncCall(name string) (float64, error) {
 		return 0, fmt.Errorf("missing ')' in %s()", name)
 	}
 	p.pos++
-	switch strings.ToLower(name) {
+	switch low {
 	case "min":
 		if len(args) == 0 {
 			return 0, fmt.Errorf("min() needs >= 1 arg")
@@ -360,6 +429,102 @@ func (p *exprParser) parseFuncCall(name string) (float64, error) {
 	default:
 		return 0, fmt.Errorf("unsupported function %q", name)
 	}
+}
+
+func (p *exprParser) parseWindowFunc(name string) (float64, error) {
+	p.usesWindow = true
+	if !isIdentStart(p.peek()) {
+		return 0, fmt.Errorf("%s() first arg must be a metric key", name)
+	}
+	metricKey := p.readIdent()
+	if p.dryRun {
+		p.seenVars[metricKey] = true
+	}
+
+	winN := 1
+	hasWinArg := false
+	if p.peek() == ',' {
+		p.pos++
+		v, err := p.parseAddSub()
+		if err != nil {
+			return 0, err
+		}
+		winN = int(math.Round(v))
+		if winN < 1 {
+			winN = 1
+		}
+		hasWinArg = true
+	}
+	if p.peek() != ')' {
+		return 0, fmt.Errorf("missing ')' in %s()", name)
+	}
+	p.pos++
+
+	if (name == "prev" || name == "base") && hasWinArg {
+		return 0, fmt.Errorf("%s() takes 1 arg", name)
+	}
+	if (name == "delta" || name == "avg") && !hasWinArg {
+		return 0, fmt.Errorf("%s() requires (metric, n)", name)
+	}
+	if p.dryRun {
+		return 1, nil
+	}
+	if len(p.series) == 0 || p.idx < 0 || p.idx >= len(p.series) {
+		return 0, fmt.Errorf("%s() requires commit history", name)
+	}
+
+	switch name {
+	case "prev":
+		for j := p.idx - 1; j >= 0; j-- {
+			if v, ok := lookupMetricVar(p.series[j], metricKey); ok {
+				return v, nil
+			}
+		}
+		if cur, ok := lookupMetricVar(p.series[p.idx], metricKey); ok {
+			return cur, nil
+		}
+		return 0, fmt.Errorf("unknown metric %q", metricKey)
+	case "base":
+		for j := 0; j <= p.idx; j++ {
+			if v, ok := lookupMetricVar(p.series[j], metricKey); ok {
+				return v, nil
+			}
+		}
+		return 0, fmt.Errorf("unknown metric %q", metricKey)
+	case "delta":
+		cur, ok := lookupMetricVar(p.series[p.idx], metricKey)
+		if !ok {
+			return 0, fmt.Errorf("unknown metric %q", metricKey)
+		}
+		refIdx := p.idx - winN
+		if refIdx < 0 {
+			refIdx = 0
+		}
+		for j := refIdx; j <= p.idx; j++ {
+			if ref, ok := lookupMetricVar(p.series[j], metricKey); ok {
+				return cur - ref, nil
+			}
+		}
+		return 0, nil
+	case "avg":
+		start := p.idx - winN + 1
+		if start < 0 {
+			start = 0
+		}
+		sum := 0.0
+		cnt := 0
+		for j := start; j <= p.idx; j++ {
+			if v, ok := lookupMetricVar(p.series[j], metricKey); ok {
+				sum += v
+				cnt++
+			}
+		}
+		if cnt == 0 {
+			return 0, fmt.Errorf("unknown metric %q", metricKey)
+		}
+		return sum / float64(cnt), nil
+	}
+	return 0, fmt.Errorf("unsupported window function %q", name)
 }
 
 func isIdentStart(c byte) bool {

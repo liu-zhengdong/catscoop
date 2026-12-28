@@ -64,11 +64,11 @@ func MergeRatchets(base, ours, theirs *Ratchet) (Ratchet, []string) {
 		bBytes, bCustom = base.FileBytesKB, base.Custom
 	}
 
-	files := mergeNumericMap(bFiles, ours.Files, theirs.Files, "files", &notes)
+	files := mergeNumericMap(bFiles, ours.Files, theirs.Files, true, "files", &notes)
 	if files == nil {
 		files = map[string]int{}
 	}
-	funcs := mergeNumericMap(bFuncs, ours.Funcs, theirs.Funcs, "funcs", &notes)
+	funcs := mergeNumericMap(bFuncs, ours.Funcs, theirs.Funcs, true, "funcs", &notes)
 	if funcs == nil {
 		funcs = map[string]int{}
 	}
@@ -77,9 +77,9 @@ func MergeRatchets(base, ours, theirs *Ratchet) (Ratchet, []string) {
 		Version:     ver,
 		Limits:      lim,
 		Files:       files,
-		FileBytesKB: mergeNumericMap(bBytes, ours.FileBytesKB, theirs.FileBytesKB, "fileBytesKB", &notes),
+		FileBytesKB: mergeNumericMap(bBytes, ours.FileBytesKB, theirs.FileBytesKB, true, "fileBytesKB", &notes),
 		Funcs:       funcs,
-		WebStates:   mergeNumericMap(bStates, ours.WebStates, theirs.WebStates, "webStates", &notes),
+		WebStates:   mergeNumericMap(bStates, ours.WebStates, theirs.WebStates, true, "webStates", &notes),
 		Custom:      mergeCustomMap(bCustom, ours.Custom, theirs.Custom, &notes),
 	}
 	sort.Strings(notes)
@@ -216,7 +216,7 @@ func mergeOptInt3Way(bPtr *int, hasBase bool, oPtr, tPtr *int, label string, not
 
 type numConstraint interface{ ~int | ~float64 }
 
-func mergeNumericMap[T numConstraint](base, ours, theirs map[string]T, section string, notes *[]string) map[string]T {
+func mergeNumericMap[T numConstraint](base, ours, theirs map[string]T, lowerStricter bool, section string, notes *[]string) map[string]T {
 	keys := map[string]bool{}
 	for k := range base {
 		keys[k] = true
@@ -245,13 +245,12 @@ func mergeNumericMap[T numConstraint](base, ours, theirs map[string]T, section s
 		case !inO && !inT:
 			continue
 		case inO && !inT:
-			if inB && oVal <= bVal {
-				// Theirs graduated/removed this entry while ours did not raise it -> keep removed.
+			if inB && ((lowerStricter && float64(oVal) <= float64(bVal)+1e-9) || (!lowerStricter && float64(oVal) >= float64(bVal)-1e-9)) {
 				continue
 			}
 			out[k] = oVal
 		case !inO && inT:
-			if inB && tVal <= bVal {
+			if inB && ((lowerStricter && float64(tVal) <= float64(bVal)+1e-9) || (!lowerStricter && float64(tVal) >= float64(bVal)-1e-9)) {
 				continue
 			}
 			out[k] = tVal
@@ -269,7 +268,7 @@ func mergeNumericMap[T numConstraint](base, ours, theirs map[string]T, section s
 				continue
 			}
 			win := oVal
-			if tVal < oVal {
+			if (lowerStricter && tVal < oVal) || (!lowerStricter && tVal > oVal) {
 				win = tVal
 			}
 			*notes = append(*notes, fmt.Sprintf("%s[%s]: 并发收紧 (%v vs %v) -> 取更严 %v", section, k, oVal, tVal, win))
@@ -333,6 +332,9 @@ func mergeCustomMap(base, ours, theirs map[string]CustomRatchetCap, notes *[]str
 				Direction: dir,
 				Limit:     mergeFloat3Way(bCap.Limit, inB, oCap.Limit, tCap.Limit, lowerStricter, "custom."+k+".limit", notes),
 				Buffer:    mergeFloat3Way(bCap.Buffer, inB, oCap.Buffer, tCap.Buffer, true, "custom."+k+".buffer", notes),
+				BufferPct: mergeFloat3Way(bCap.BufferPct, inB, oCap.BufferPct, tCap.BufferPct, true, "custom."+k+".bufferPct", notes),
+				ItemLimit: mergeOptFloat3Way(bCap.ItemLimit, inB, oCap.ItemLimit, tCap.ItemLimit, lowerStricter, "custom."+k+".itemLimit", notes),
+				Items:     mergeNumericMap(bCap.Items, oCap.Items, tCap.Items, lowerStricter, "custom."+k+".items", notes),
 			}
 		}
 	}
@@ -342,6 +344,48 @@ func mergeCustomMap(base, ours, theirs map[string]CustomRatchetCap, notes *[]str
 	return out
 }
 
+func mergeOptFloat3Way(bPtr *float64, hasBase bool, oPtr, tPtr *float64, lowerStricter bool, label string, notes *[]string) *float64 {
+	if oPtr == nil && tPtr == nil {
+		return nil
+	}
+	if oPtr != nil && tPtr != nil {
+		hasBVal := hasBase && bPtr != nil
+		bVal := 0.0
+		if hasBVal {
+			bVal = *bPtr
+		}
+		v := mergeFloat3Way(bVal, hasBVal, *oPtr, *tPtr, lowerStricter, label, notes)
+		return &v
+	}
+	side := oPtr
+	if side == nil {
+		side = tPtr
+	}
+	if hasBase && bPtr != nil && floatEq(*side, *bPtr) {
+		return nil
+	}
+	v := *side
+	return &v
+}
+
 func customCapEq(a, b CustomRatchetCap) bool {
-	return a.Direction == b.Direction && floatEq(a.Limit, b.Limit) && floatEq(a.Buffer, b.Buffer)
+	if a.Direction != b.Direction || !floatEq(a.Limit, b.Limit) || !floatEq(a.Buffer, b.Buffer) || !floatEq(a.BufferPct, b.BufferPct) {
+		return false
+	}
+	if (a.ItemLimit == nil) != (b.ItemLimit == nil) {
+		return false
+	}
+	if a.ItemLimit != nil && !floatEq(*a.ItemLimit, *b.ItemLimit) {
+		return false
+	}
+	if len(a.Items) != len(b.Items) {
+		return false
+	}
+	for k, v := range a.Items {
+		bv, ok := b.Items[k]
+		if !ok || !floatEq(v, bv) {
+			return false
+		}
+	}
+	return true
 }

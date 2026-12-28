@@ -306,3 +306,81 @@ func canonicalLang(l string) string {
 	}
 	return l
 }
+
+// FileImportEdge is a resolved or raw import edge extracted from FileIR for topology and dep_guard rules.
+type FileImportEdge struct {
+	FromFile  string `json:"fromFile"`
+	FromMod   string `json:"fromMod"`
+	ToFile    string `json:"toFile,omitempty"`
+	ToMod     string `json:"toMod,omitempty"`
+	RawImport string `json:"rawImport"`
+	Lang      string `json:"lang"`
+	Runtime   bool   `json:"runtime"`
+}
+
+// CollectFileImportEdges resolves Go, TS/React, and Java imports from already-parsed FileIRs.
+func CollectFileImportEdges(files map[string]*lang.FileIR, includeTests bool) []FileImportEdge {
+	knownGoMods := map[string]bool{}
+	knownJavaMods := map[string]bool{}
+	knownTSFiles := map[string]*lang.FileIR{}
+	paths := make([]string, 0, len(files))
+	for p, ir := range files {
+		if ir == nil {
+			continue
+		}
+		paths = append(paths, p)
+		switch canonicalLang(ir.Lang) {
+		case "go":
+			if !ir.IsTest {
+				knownGoMods[ir.Module] = true
+			}
+		case "java":
+			if !ir.IsTest {
+				knownJavaMods[ir.Module] = true
+			}
+		case "ts":
+			knownTSFiles[ir.Path] = ir
+		}
+	}
+	sort.Strings(paths)
+
+	var edges []FileImportEdge
+	for _, p := range paths {
+		ir := files[p]
+		if ir == nil || (!includeTests && ir.IsTest) {
+			continue
+		}
+		cl := canonicalLang(ir.Lang)
+		for _, imp := range ir.Imports {
+			e := FileImportEdge{
+				FromFile:  ir.Path,
+				FromMod:   ir.Module,
+				RawImport: imp.Spec,
+				Lang:      cl,
+				Runtime:   imp.Runtime,
+			}
+			switch cl {
+			case "go":
+				if dst := resolveGoImportMod(imp.Spec, knownGoMods); dst != "" && dst != ir.Module {
+					e.ToMod = dst
+				}
+			case "ts":
+				if resolved := resolveTSImport(ir.Path, imp.Spec, knownTSFiles); resolved != "" && resolved != ir.Path {
+					e.ToFile = resolved
+					e.ToMod = knownTSFiles[resolved].Module
+				}
+			case "java":
+				pkg := imp.Spec
+				if idx := strings.LastIndex(pkg, "."); idx > 0 {
+					pkg = pkg[:idx]
+				}
+				pkg = strings.TrimSuffix(pkg, ".impl")
+				if knownJavaMods[pkg] && pkg != ir.Module {
+					e.ToMod = pkg
+				}
+			}
+			edges = append(edges, e)
+		}
+	}
+	return edges
+}

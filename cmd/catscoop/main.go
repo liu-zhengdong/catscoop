@@ -51,6 +51,8 @@ func main() {
 		err = runMetric(args)
 	case "query":
 		err = runQuery(args)
+	case "schema":
+		err = runSchema(args)
 	case "skill":
 		err = runSkill(args)
 	case "scan":
@@ -87,9 +89,10 @@ func printUsage() {
   catscoop targets  [dir] [--top 12] [--ci|--local] [--json]
   catscoop ratchet  [dir] [--init] | merge <base> <ours> <theirs> [-o out] | install-driver [dir]
   catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java] [--json]
-  catscoop probe    run [dir] [--stage all|local|ci] [--save] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
+  catscoop probe    run|verify [dir] [--stage all|local|ci] [--save] [--runs 2] [--strict] [--json]
   catscoop metric   push [dir] key=val [key2=val2...] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
   catscoop query    [dir] [--ci|--local] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
+  catscoop schema   [dir] [--json]
   catscoop skill    [--install [dir]]
   catscoop scan     [dir...] [--limit 200] [--force] [--no-probes] [--data ~/.catscoop/catscoop.db]
   catscoop bench    record|import [dir] [--file bench-history.json] [--bench .] [--data ~/.catscoop/catscoop.db]

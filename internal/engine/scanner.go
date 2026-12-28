@@ -71,6 +71,7 @@ type WorkspaceScan struct {
 	Spec          *RepoSpec
 	HasSpec       bool
 	CustomMetrics map[string]float64
+	CustomItems   map[string]map[string]float64
 	ProbeRuns     []ProbeRunSummary
 	ElapsedMs     float64
 }
@@ -244,6 +245,7 @@ func buildWorkspaceScan(absRoot string, paths []string, readSrc func(rel string)
 		Duplicates:    dup.TopPairs(30),
 		DetectedLangs: detectLangList(metrics.LangLOC),
 		CustomMetrics: map[string]float64{},
+		CustomItems:   map[string]map[string]float64{},
 		ElapsedMs:     float64(time.Since(t0).Microseconds()) / 1000.0,
 	}
 }
@@ -584,12 +586,13 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	}
 
 	// 5. Replay commit stream in memory with rolling conserved window
-	var topoCfg *graph.TopologyConfig
-	if spec, _, err := LoadRepoSpec(absPath); err == nil && spec != nil {
-		topoCfg = spec.Topology
-	}
-	rep := replayCommitStream(events, baseTree, cached, docSizes, topoCfg)
+	spec, _, _ := LoadRepoSpec(absPath)
+	rep := replayCommitStream(events, baseTree, cached, docSizes, spec)
 	hotspots, monoliths, findings := buildHeadArtifacts(rep.curFiles)
+	if len(rep.headIRFindings) > 0 {
+		findings = append(findings, rep.headIRFindings...)
+		sortFindingsInPlace(findings)
+	}
 	dups := rep.dup.TopPairs(30)
 	subsystems := buildSubsystemGrowth(rep.baseModLOC, rep.curFiles)
 
@@ -602,7 +605,14 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 
 	latestCommit := rep.commitRows[len(rep.commitRows)-1]
 	if opts.RunProbes {
-		runScanHeadProbes(st, repoID, absPath, headSHA, latestCommit.TS, &findings)
+		headScan := &WorkspaceScan{
+			RootDir:       absPath,
+			Files:         rep.curFiles,
+			Metrics:       rep.headMetrics,
+			OuterTopology: rep.headOuter,
+			InnerTopology: rep.headInners,
+		}
+		runScanHeadProbes(st, repoID, absPath, headSHA, latestCommit.TS, headScan, &findings)
 	}
 	evoReport := buildEvoReport(absPath, rep.curFiles, rep.headMetrics, rep.headOuter, findings, rep.fixHotspots, latestCommit.Metrics)
 	latestB, _ := json.Marshal(latestCommit.Metrics)

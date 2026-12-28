@@ -51,6 +51,41 @@
       "direction": "lower",
       "decimals": 2,
       "expr": "surface / max(bizLoc / 1000, 0.1)"
+    },
+    {
+      "key": "coreLayerViolations",
+      "name": "底层底座反向依赖",
+      "short": "底座越权",
+      "desc": "禁止 internal/lang、internal/graph、internal/store 反向依赖 engine 或 server（全历史回放）",
+      "unit": "条",
+      "color": "#d94343",
+      "direction": "lower",
+      "threshold": 0,
+      "thresholdLabel": "零越权硬红线",
+      "decimals": 0
+    },
+    {
+      "key": "engineMaxFuncLoc",
+      "name": "Engine 最长函数",
+      "short": "Engine 极值",
+      "desc": "internal/engine 业务源码中最长函数行数（ir_query 全历史回放）",
+      "unit": "行",
+      "color": "#84684c",
+      "direction": "lower",
+      "threshold": 240,
+      "thresholdLabel": "240 行警戒线",
+      "decimals": 0
+    },
+    {
+      "key": "branchDensityDelta20",
+      "name": "分支密度 20 提交变化",
+      "short": "密度20步增减",
+      "desc": "近 20 次提交百行控制流密度净变化（窗口公式自动回填）",
+      "unit": "/100L",
+      "color": "#2b6cb0",
+      "direction": "lower",
+      "decimals": 2,
+      "expr": "delta(branchDensity, 20)"
     }
   ],
   "probes": [
@@ -64,6 +99,29 @@
       "missingOk": false,
       "stage": "both",
       "runOn": "both"
+    },
+    {
+      "id": "core-layer-guard",
+      "name": "底层底座依赖边界守卫（纯内存 IR）",
+      "kind": "dep_guard",
+      "metric": "coreLayerViolations",
+      "from": ["internal/lang/**", "internal/graph/**", "internal/store/**"],
+      "forbid": ["internal/engine", "internal/server", "cmd/**"],
+      "rule": "arch/core-no-upper",
+      "severity": "hard",
+      "stage": "both",
+      "runOn": "both"
+    },
+    {
+      "id": "engine-max-func",
+      "name": "Engine 模块最长函数监控（纯内存 IR）",
+      "kind": "ir_query",
+      "metric": "engineMaxFuncLoc",
+      "paths": ["internal/engine/**"],
+      "field": "funcLoc",
+      "agg": "max",
+      "stage": "both",
+      "runOn": "both"
     }
   ],
   "views": [
@@ -74,13 +132,13 @@
       "blocks": [
         {
           "type": "kpi_strip",
-          "metrics": ["webBundleKB", "branchDensity", "testDensity", "surfacePerKLoc"]
+          "metrics": ["webBundleKB", "branchDensity", "testDensity", "engineMaxFuncLoc", "coreLayerViolations"]
         },
         {
           "type": "trend_chart",
-          "title": "自定义密度与包体演化",
-          "subtitle": "派生公式自动回填全部历史提交，外部探针随 scan / probe run 叠加记录",
-          "metrics": ["branchDensity", "testDensity", "surfacePerKLoc", "webBundleKB"]
+          "title": "自定义密度、结构极值与包体演化",
+          "subtitle": "公式、ir_query 与 dep_guard 自动回填全部历史提交，外部探针随 scan / probe run 叠加记录",
+          "metrics": ["branchDensity", "branchDensityDelta20", "engineMaxFuncLoc", "testDensity", "surfacePerKLoc", "webBundleKB"]
         },
         {
           "type": "findings",

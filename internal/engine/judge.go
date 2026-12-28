@@ -241,10 +241,37 @@ func EvaluateJudge(
 		bv := baseScan.CustomMetrics[k]
 		cv := curScan.CustomMetrics[k]
 		minBand := math.Max(0.01, math.Abs(bv)*0.005)
+		if noiseBand := effectiveCustomBuffer(bv, ms.RatchetBuffer, ms.RatchetBufferPct); noiseBand > minBand {
+			minBand = noiseBand
+		}
 		rows = append(rows, metricSpecRow{
 			key: k, name: name, dir: dir, guard: ms.Ratchet,
 			minImprove: minBand, minRegress: minBand, base: bv, cur: cv,
 		})
+		// Guard per-entity regressions when current scan emits CustomItems (and base had items or a threshold exists).
+		if ms.Ratchet && len(curScan.CustomItems[k]) > 0 && (len(baseScan.CustomItems[k]) > 0 || ms.Threshold != nil) {
+			baseItems := baseScan.CustomItems[k]
+			curItems := curScan.CustomItems[k]
+			ents := make([]string, 0, len(curItems))
+			for ent := range curItems {
+				ents = append(ents, ent)
+			}
+			sort.Strings(ents)
+			for _, ent := range ents {
+				ev := curItems[ent]
+				if bEv, ok := baseItems[ent]; ok {
+					eBand := math.Max(0.01, effectiveCustomBuffer(bEv, ms.RatchetBuffer, ms.RatchetBufferPct))
+					if (dir == "higher" && bEv-ev >= eBand-eps) || (dir != "higher" && ev-bEv >= eBand-eps) {
+						rep.Regressions = append(rep.Regressions, fmt.Sprintf("%s[%s] 退步 %s -> %s", name, ent, fmtNum(bEv), fmtNum(ev)))
+					}
+				} else if ms.Threshold != nil {
+					th := *ms.Threshold
+					if (dir == "higher" && ev+eps < th) || (dir != "higher" && ev-eps > th) {
+						rep.Regressions = append(rep.Regressions, fmt.Sprintf("新增实体 %s[%s] 为 %s（违反阈值 %s）", name, ent, fmtNum(ev), fmtNum(th)))
+					}
+				}
+			}
+		}
 	}
 
 	if ratchetRes != nil && !ratchetRes.Passed {
