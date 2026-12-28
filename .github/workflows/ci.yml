@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -32,8 +34,15 @@ jobs:
       - name: Go vet & race tests
         run: make test
 
-      - name: Zero-CGO cross-compile check (Linux & Windows)
-        run: make test-cross
+      - name: Zero-CGO cross-compile & install script syntax check
+        run: |
+          make test-cross
+          sh -n scripts/install.sh
 
-      - name: Dogfood anti-rot gate
-        run: ./bin/catscoop check
+      - name: Dogfood anti-rot gate (CI mode + GitHub annotations + step summary)
+        run: |
+          BASE_ARG=""
+          if [ -n "${{ github.base_ref }}" ]; then
+            BASE_ARG="--base origin/${{ github.base_ref }}"
+          fi
+          ./bin/catscoop check --ci --format github --summary-file "$GITHUB_STEP_SUMMARY" $BASE_ARG

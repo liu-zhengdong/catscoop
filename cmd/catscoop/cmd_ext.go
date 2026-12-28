@@ -21,6 +21,7 @@ func runProbe(args []string) error {
 	}
 	fs := flag.NewFlagSet("probe", flag.ExitOnError)
 	save := fs.Bool("save", false, "persist probe metrics to SQLite for the target commit")
+	stage := fs.String("stage", "all", "probe stage filter: all | local | ci")
 	commitRef := fs.String("commit", "HEAD", "git commit ref to attach saved metrics")
 	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
 	_ = parseFlexible(fs, args[1:])
@@ -40,7 +41,7 @@ func runProbe(args []string) error {
 	if !hasSpec || len(spec.Probes) == 0 {
 		return fmt.Errorf("未在 %s 中配置任何探针（probes）", filepath.Join(absDir, engine.DefaultSpecFile))
 	}
-	res, err := engine.RunProbes(absDir, spec, "all")
+	res, err := engine.RunProbes(absDir, spec, "all", *stage)
 	if err != nil {
 		return err
 	}
@@ -96,6 +97,8 @@ func runQuery(args []string) error {
 	fs := flag.NewFlagSet("query", flag.ExitOnError)
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
 	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
+	ciMode := fs.Bool("ci", false, "run CI-stage probes")
+	localMode := fs.Bool("local", false, "force local-stage probes")
 	top := fs.Int("top", 10, "max hotspots/findings to include")
 	_ = parseFlexible(fs, args)
 
@@ -107,7 +110,7 @@ func runQuery(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes); err != nil {
+	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes, engine.DetectStage(*ciMode, *localMode)); err != nil {
 		return err
 	}
 	var gate *engine.GateResult

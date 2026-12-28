@@ -18,8 +18,9 @@ import (
 )
 
 type Server struct {
-	store   *store.Store
-	version string
+	store     *store.Store
+	version   string
+	authToken string
 
 	mu       sync.Mutex
 	scanning map[string]bool
@@ -53,8 +54,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/bench", s.handlePostBench)
 	mux.HandleFunc("POST /api/repos/{id}/ci", s.handlePostCI)
 	mux.HandleFunc("POST /api/repos/{id}/metrics", s.handlePostMetrics)
+	mux.HandleFunc("POST /api/ingest", s.handleIngest)
 	mux.Handle("/", s.staticHandler())
-	return withJSONCORS(mux)
+	return withJSONCORS(s.withWriteAuth(mux))
 }
 
 func withJSONCORS(next http.Handler) http.Handler {

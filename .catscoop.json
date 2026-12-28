@@ -56,9 +56,13 @@
   "probes": [
     {
       "id": "web-bundle-size",
-      "name": "前端 JS 产物体积探针",
-      "cmd": "total=0; for f in internal/server/webdist/assets/*.js; do [ -f \"$f\" ] && total=$((total + $(wc -c < \"$f\"))); done; awk -v b=\"$total\" 'BEGIN{printf \"{\\\"metrics\\\":{\\\"webBundleKB\\\":%.1f}}\\n\", b/1024}'",
-      "timeoutSec": 10,
+      "name": "前端 JS 产物体积探针（跨平台纯 Go）",
+      "kind": "glob_size",
+      "metric": "webBundleKB",
+      "paths": ["internal/server/webdist/assets/*.js"],
+      "unit": "kb",
+      "missingOk": false,
+      "stage": "both",
       "runOn": "both"
     }
   ],

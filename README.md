@@ -17,7 +17,8 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
   - **进化闭环仓**：棘轮豁免余量条、确定性下一进化靶点 Top 12、高频修复热点与 AST 规则命中分布。
 - **人机共建原语（零编译、全文本随 Git 演进）**：
   - **派生公式指标**：在 `.catscoop.json` 里用安全四则公式（`+ - * / ( )` + `min/max/abs/round`）组合已有指标，**自动回填全部历史提交曲线**。
-  - **自定义探针 & 外部打点**：任意 10 行脚本只要往 stdout 输出 `{"metrics": {...}, "findings": [...]}` 即可接入，或用 `catscoop metric push key=val` 打点；与内置指标同路径进入曲线、病灶与棘轮。
+  - **跨平台探针 & 外部打点**：内置纯 Go 跨平台 `glob_size`（包体/产物体积）与 `file_count` 探针，Mac / Linux / Windows 行为完全一致；复杂逻辑支持任意脚本输出 `{"metrics": {...}, "findings": [...]}`（可选 `cmdWin`），并按 `stage: local | ci | both` 分快慢档位；亦可用 `catscoop metric push key=val` 外部打点。
+  - **本机 + 流水线双端合一**：开发者本机 `catscoop check` 毫秒级离线零污染；流水线跑 `catscoop check --ci --format github --base origin/main --summary-file "$GITHUB_STEP_SUMMARY" --push "$CATSCOOP_URL"`，同时给出 PR 行级标红、Markdown 摘要并把指标与 CI 耗时回传团队自托管看板（支持 `CATSCOOP_TOKEN` Bearer 鉴权）。
   - **声明式专属看板**：通过 `.catscoop.json`（或 `.catscoop/views/*.json`）组合 `kpi_strip`、`trend_chart`、`findings`、`hotspots` 原生积木，刷新页面顶栏立刻长出新监控仓。
   - **一键交付 Agent 协议**：`catscoop skill --install` 将共建与 RSI 操作规约写入 `.agents/skills/catscoop/SKILL.md`，任何编码 Agent 读完即会按用户反馈加指标、拼看板、跑棘轮。
 - **零编译依赖真 AST + 单向棘轮**：
@@ -54,7 +55,20 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
 
 ## 快速开始
 
-### 从源码构建
+### 零依赖安装（预编译单二进制 / `go install`）
+
+```sh
+# macOS / Linux 一行安装预编译单二进制（发版后生效）
+curl -fsSL https://raw.githubusercontent.com/liu-zhengdong/catscoop/main/scripts/install.sh | sh
+
+# Windows PowerShell 一行安装
+irm https://raw.githubusercontent.com/liu-zhengdong/catscoop/main/scripts/install.ps1 | iex
+
+# 或纯 CLI 模式直接 go install（不依赖 Node）
+go install github.com/liu-zhengdong/catscoop/cmd/catscoop@latest
+```
+
+### 从源码构建完整工作台（含内嵌 Web UI）
 
 需要 Go 1.24+ 与 Node.js 20+ / pnpm（仅构建前端时需要）：
 
@@ -66,48 +80,65 @@ make build
 
 产物为单二进制 `bin/catscoop`（纯 Go，零 CGO）。
 
-### 1. 启动多仓自托管工作台
+### 1. 本机测试与 CI 流水线一键接入
 
 ```sh
-./bin/catscoop serve /path/to/go-repo /path/to/java-repo --addr 127.0.0.1:7390
+# 首次接入：锁定当前水位（含内置指标 + .catscoop.json 中 ratchet:true 的自定义指标）
+catscoop ratchet --init
+
+# 开发者本机测试（直接放进 make test / pnpm test / pre-push，毫秒级离线零污染）
+catscoop check
+
+# 流水线 CI（自动识别 CI=true，PR 增量对比 + 行级标红 + Step Summary + 推回自托管看板）
+catscoop check --ci --base origin/main --format github \
+  --summary-file "$GITHUB_STEP_SUMMARY" \
+  --push "$CATSCOOP_URL"
+```
+
+在 GitHub Actions 中可直接复用仓库自带的 Composite Action：
+
+```yaml
+- uses: liu-zhengdong/catscoop@main
+  with:
+    base: origin/${{ github.base_ref }}
+    format: github
+    push-url: ${{ vars.CATSCOOP_URL }}      # 可选：回传团队自托管看板
+    push-token: ${{ secrets.CATSCOOP_TOKEN }} # 可选：与 serve --token 配套
+```
+
+### 2. 启动多仓自托管工作台（团队内网 / 单机）
+
+```sh
+# 本机零配置启动；团队内网部署可加 --token 或环境变量 CATSCOOP_TOKEN 保护写入接口
+catscoop serve /path/to/go-repo /path/to/java-repo --addr 127.0.0.1:7390
 ```
 
 浏览器打开 `http://127.0.0.1:7390`。修改目标仓库的 `.catscoop.json` 或 `.catscoop/views/*.json` 后刷新即可看到新指标与专属监控仓。
 
-### 2. 人机共建：自定义探针、打点与 Agent 协议
+### 3. 人机共建：自定义探针、打点与 Agent 协议
 
 ```sh
 # 导出或安装 Agent 共建协议（让 Claude Code / Codex / AGY 按你的反馈组合指标与看板）
-./bin/catscoop skill --install /path/to/repo
+catscoop skill --install /path/to/repo
 
 # 让 Agent 毫秒级读取全仓指标、自定义指标、棘轮余量与热点
-./bin/catscoop query /path/to/repo
+catscoop query /path/to/repo
 
 # 运行 .catscoop.json 里的自定义探针并落库到当前 commit
-./bin/catscoop probe run /path/to/repo --save
+catscoop probe run /path/to/repo --save
 
 # 从 CI 或脚本直接推入任意业务实测指标（如 APK 体积、冷启耗时、评测得分）
-./bin/catscoop metric push /path/to/repo apk_mb=18.4 cold_start_ms=420
+catscoop metric push /path/to/repo apk_mb=18.4 cold_start_ms=420
 ```
 
-参考本仓库自带的 [.catscoop.json](.catscoop.json) 狗粮配置（定义了前端包体探针、控制流/测试/表面积密度公式，以及声明式「质量洞察」仓）。
+参考本仓库自带的 [.catscoop.json](.catscoop.json) 狗粮配置（使用纯 Go 跨平台 `glob_size` 探针监控前端 JS 包体 + 密度派生公式 + 声明式「质量洞察」仓）。
 
-### 3. 性能基准、CI 耗时与单向棘轮门禁
+### 4. 性能基准与 CI 历史同步
 
 ```sh
-# 首次接入：锁定当前水位（含内置指标 + .catscoop.json 中 ratchet:true 的自定义指标）
-./bin/catscoop ratchet --init /path/to/repo
-
-# 日常提交或 CI 门禁检查（自动执行 AST + 自定义探针与公式）
-./bin/catscoop check /path/to/repo
-
-# 瘦身改进后单向收紧基线
-./bin/catscoop ratchet /path/to/repo
-
-# 采集性能基准与 GitHub Actions CI 耗时
-./bin/catscoop bench record /path/to/repo
-./bin/catscoop bench import /path/to/repo --file bench-history.json
-./bin/catscoop ci sync /path/to/repo
+catscoop bench record /path/to/repo
+catscoop bench import /path/to/repo --file bench-history.json
+catscoop ci sync /path/to/repo
 ```
 
 ---

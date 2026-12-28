@@ -18,7 +18,7 @@ CatScoop 内核提供 Go / TypeScript·React / Java 的零编译 AST 底座、Gi
 ` + "```sh" + `
 catscoop query [dir]                                # 查当前结构/自定义指标与棘轮余量（JSON）
 catscoop hotspots [dir] --json                      # 查 AST 红线、复杂度病灶、巨石与重复
-catscoop check [dir] [--json]                       # 跑内置 AST + 自定义探针 + 单向棘轮门禁
+catscoop check [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
 catscoop ratchet [dir] [--init]                     # 初始化或单向收紧棘轮基线（只许变好）
 catscoop probe run [dir] --save                     # 单独跑自定义探针并落库到当前 commit
 catscoop metric push [dir] key=val [key2=val2...]   # 推入外部实测指标（包体/冷启/评测分等）
@@ -43,8 +43,10 @@ catscoop serve [dir]                                # 启动动态工作台（�
 }
 ` + "```" + `
 
-### B. 新增自定义探针（任意语言 10 行脚本即可接入）
-在 ` + "`.catscoop.json`" + ` 的 ` + "`probes`" + ` 中声明命令，脚本只要往 stdout 输出标准 JSON 即可同时产出指标与代码定位病灶：
+### B. 新增自定义探针（优先用跨平台内置探针，复杂逻辑再用脚本）
+在 ` + "`.catscoop.json`" + ` 的 ` + "`probes`" + ` 中声明：
+- **跨平台纯 Go 内置探针**（Mac / Linux / Windows 零依赖一致运行）：` + "`kind: \"glob_size\"`" + `（算包体/文档体积，` + "`unit: bytes|kb|mb`" + `，` + "`missingOk: false`" + ` 未构建自动跳过）或 ` + "`kind: \"file_count\"`" + `（数匹配文件数）；均支持 ` + "`stage: \"local\"|\"ci\"|\"both\"`" + ` 分档。
+- **自定义命令探针**（` + "`kind: \"cmd\"`" + `，支持可选 ` + "`cmdWin`" + `）：任意脚本只要往 stdout 输出标准 JSON 即可同时产出指标与代码定位病灶：
 
 ` + "```json" + `
 {

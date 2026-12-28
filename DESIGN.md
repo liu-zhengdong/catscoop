@@ -15,9 +15,9 @@ CatScoop 将边界切在最薄的四个正交原语上：
 ## 调用方用法
 
 ```sh
-# 1. CI / 本地单向棘轮门禁（自动执行内置 AST + .catscoop.json 探针与公式）
-catscoop check    [dir] [--no-probes] [--json]
-catscoop ratchet  [dir] [--init]
+# 1. 本地测试 / 流水线统一单向棘轮门禁（自动识别 CI=true，支持跨平台探针、PR 增量与推看板）
+catscoop check    [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
+catscoop ratchet  [dir] [--init] [--ci|--local]
 
 # 2. 自定义探针、外部打点与 Agent 查询
 catscoop probe run  [dir] [--save] [--commit HEAD]
@@ -62,8 +62,12 @@ catscoop serve  [dir...] [--addr 127.0.0.1:7390] [--data ~/.catscoop/catscoop.db
   "probes": [
     {
       "id": "web-bundle",
-      "cmd": "sh -c '...'",
-      "timeoutSec": 15,
+      "kind": "glob_size",
+      "metric": "bundleJsKB",
+      "paths": ["web/dist/assets/*.js"],
+      "unit": "kb",
+      "missingOk": false,
+      "stage": "both",
       "runOn": "both"
     }
   ],
@@ -105,8 +109,8 @@ internal/
 │   └── java/            # gotreesitter(java) + Spring/JPA 分层、循环DAO、事务、宽实体
 ├── graph/               # 语言无关图与度量：模块拓扑、Tarjan 环、分层越权、归一化查重、复杂度指数
 ├── store/               # SQLite WAL：repos / blob_ir / commits / repo_snapshots / bench_runs / ci_runs / custom_metrics
-├── engine/              # Git 增量回放、并发解析、单向棘轮、.catscoop.json 规约、安全公式求值、探针执行、Agent 协议
-└── server/              # 分片 REST API（实时叠加 custom_metrics、公式与声明式视图）+ embed 前端
+├── engine/              # Git 增量回放、并发解析、单向棘轮、.catscoop.json 规约、安全公式求值、跨平台探针、CI 报告/推送、Agent 协议
+└── server/              # 分片 REST API（实时叠加 custom_metrics/公式/声明式视图、POST /api/ingest 与可选 Bearer 鉴权）+ embed 前端
 web/                     # React 19 + TypeScript + Vite + Lucide（统一指标目录 + 内置三仓 + CustomCabin 积木渲染器）
 ```
 

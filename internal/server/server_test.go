@@ -269,3 +269,60 @@ func TestCustomSpecMetricsAndDeclarativeViewsAPI(t *testing.T) {
 		t.Fatalf("expected 1 filtered finding, got %+v", hBody)
 	}
 }
+
+func TestIngestPushAndBearerAuth(t *testing.T) {
+	t.Parallel()
+	repoDir := initTempGitRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	stats, err := engine.ScanRepoHistory(st, repoDir, engine.ScanOptions{Name: "my-service", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(server.New(st, "test").WithAuthToken("secret-ci-token").Handler())
+	defer srv.Close()
+
+	// Unauthenticated POST /api/ingest must fail with 401
+	unauth, err := http.Post(srv.URL+"/api/ingest", "application/json", strings.NewReader(`{"repo":"my-service","sha":"abc","metrics":{"k":1}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", unauth.StatusCode)
+	}
+
+	// Authenticated PushCheckReport by repo name succeeds and overlays metrics + CI onto /overview
+	scan, err := engine.ScanWorkspace(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan.CustomMetrics = map[string]float64{"bundleKB": 288.5}
+	rep := engine.BuildCheckReport(scan, engine.GateResult{Passed: true}, "ci", "", nil)
+	if err := engine.PushCheckReport(srv.URL, "secret-ci-token", "my-service", rep, 42.5); err != nil {
+		t.Fatalf("PushCheckReport failed: %v", err)
+	}
+
+	resp, err := http.Get(srv.URL + "/api/repos/" + stats.RepoID + "/overview?range=20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var ov struct {
+		Commits    []store.CommitRow `json:"commits"`
+		CIMeasured int               `json:"ciMeasured"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ov); err != nil {
+		t.Fatal(err)
+	}
+	latest := ov.Commits[len(ov.Commits)-1].Metrics
+	if latest.Custom["bundleKB"] != 288.5 || ov.CIMeasured != 1 || latest.CISec == nil || *latest.CISec != 42.5 {
+		t.Fatalf("expected pushed metric & CI overlay, got custom=%+v ciMeasured=%d ciSec=%v", latest.Custom, ov.CIMeasured, latest.CISec)
+	}
+}

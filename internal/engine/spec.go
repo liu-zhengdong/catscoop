@@ -40,13 +40,21 @@ type MetricSpec struct {
 	RatchetBuffer  float64  `json:"ratchetBuffer,omitempty"`
 }
 
-// ProbeSpec defines an executable command emitting JSON {"metrics": {...}, "findings": [...]}.
+// ProbeSpec defines a built-in cross-platform probe (glob_size | file_count)
+// or an executable command emitting JSON {"metrics": {...}, "findings": [...]}.
 type ProbeSpec struct {
-	ID         string `json:"id"`
-	Name       string `json:"name,omitempty"`
-	Cmd        string `json:"cmd"`
-	TimeoutSec int    `json:"timeoutSec,omitempty"`
-	RunOn      string `json:"runOn,omitempty"` // check | scan | both (default: both)
+	ID         string   `json:"id"`
+	Name       string   `json:"name,omitempty"`
+	Kind       string   `json:"kind,omitempty"`       // cmd (default) | glob_size | file_count
+	Cmd        string   `json:"cmd,omitempty"`        // Unix/default command when kind == cmd
+	CmdWin     string   `json:"cmdWin,omitempty"`     // Optional Windows command override
+	Metric     string   `json:"metric,omitempty"`     // Output metric key for glob_size | file_count
+	Paths      []string `json:"paths,omitempty"`      // Relative glob patterns (supports * and **)
+	Unit       string   `json:"unit,omitempty"`       // glob_size unit: bytes | kb (default) | mb
+	MissingOK  bool     `json:"missingOk,omitempty"`  // Emit 0 instead of skipping when 0 files match
+	TimeoutSec int      `json:"timeoutSec,omitempty"` // Command timeout (default 15s)
+	RunOn      string   `json:"runOn,omitempty"`      // check | scan | both (default: both)
+	Stage      string   `json:"stage,omitempty"`      // local | ci | both (default: both)
 }
 
 // ViewSpec defines a declarative custom dashboard cabin composed of native UI blocks.
@@ -169,6 +177,20 @@ func normalizeSpec(spec *RepoSpec) {
 		if p.Name == "" {
 			p.Name = p.ID
 		}
+		switch strings.ToLower(strings.TrimSpace(p.Kind)) {
+		case "glob_size", "file_count":
+			p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
+		default:
+			p.Kind = "cmd"
+		}
+		switch strings.ToLower(strings.TrimSpace(p.Unit)) {
+		case "bytes", "b":
+			p.Unit = "bytes"
+		case "mb":
+			p.Unit = "mb"
+		default:
+			p.Unit = "kb"
+		}
 		if p.TimeoutSec <= 0 {
 			p.TimeoutSec = 15
 		}
@@ -177,6 +199,12 @@ func normalizeSpec(spec *RepoSpec) {
 			p.RunOn = strings.ToLower(strings.TrimSpace(p.RunOn))
 		default:
 			p.RunOn = "both"
+		}
+		switch strings.ToLower(strings.TrimSpace(p.Stage)) {
+		case "local", "ci":
+			p.Stage = strings.ToLower(strings.TrimSpace(p.Stage))
+		default:
+			p.Stage = "both"
 		}
 	}
 	// Reserve built-in cabin IDs so declarative views never shadow core tabs.

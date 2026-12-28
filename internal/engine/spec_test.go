@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/liu-zhengdong/catscoop/internal/graph"
@@ -114,7 +115,7 @@ func TestRunProbesAndCustomRatchet(t *testing.T) {
 			{ID: "demo", Cmd: cmd, TimeoutSec: 5, RunOn: "both"},
 		},
 	}
-	pr, err := RunProbes(dir, spec, "check")
+	pr, err := RunProbes(dir, spec, "check", "all")
 	if err != nil {
 		t.Fatalf("RunProbes error: %v", err)
 	}
@@ -152,5 +153,90 @@ func TestRunProbesAndCustomRatchet(t *testing.T) {
 	tight, count := TightenRatchet(scan, &r)
 	if count != 2 || tight.Custom["bundleKB"].Limit != 295.0 || tight.Custom["score"].Limit != 92.5 {
 		t.Fatalf("unexpected tightened ratchet: count=%d custom=%+v", count, tight.Custom)
+	}
+}
+
+func TestNativeCrossPlatformProbesAndStages(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	assetsDir := filepath.Join(dir, "dist", "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "app.js"), make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "vendor.js"), make([]byte, 1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := &RepoSpec{
+		Probes: []ProbeSpec{
+			{ID: "bundle", Kind: "glob_size", Metric: "bundleKB", Paths: []string{"dist/**/*.js"}, Unit: "kb", Stage: "both", RunOn: "both"},
+			{ID: "ci-only", Kind: "file_count", Metric: "jsCount", Paths: []string{"dist/assets/*.js"}, Stage: "ci", RunOn: "both"},
+			{ID: "missing-skip", Kind: "glob_size", Metric: "apkMB", Paths: []string{"build/*.apk"}, Unit: "mb", MissingOK: false, Stage: "both", RunOn: "both"},
+		},
+	}
+	normalizeSpec(spec)
+
+	// In local stage: bundle runs (3.0 KB), ci-only is skipped, missing-skip is skipped cleanly.
+	locRes, err := RunProbes(dir, spec, "check", "local")
+	if err != nil {
+		t.Fatalf("local RunProbes error: %v", err)
+	}
+	if locRes.Metrics["bundleKB"] != 3.0 {
+		t.Fatalf("expected bundleKB=3.0, got %+v", locRes.Metrics)
+	}
+	if _, ok := locRes.Metrics["jsCount"]; ok {
+		t.Fatalf("expected ci-only probe skipped in local stage, got %+v", locRes.Metrics)
+	}
+	if _, ok := locRes.Metrics["apkMB"]; ok {
+		t.Fatalf("expected missing artifact skipped cleanly, got %+v", locRes.Metrics)
+	}
+
+	// In ci stage: both bundle and ci-only run.
+	ciRes, err := RunProbes(dir, spec, "check", "ci")
+	if err != nil {
+		t.Fatalf("ci RunProbes error: %v", err)
+	}
+	if ciRes.Metrics["bundleKB"] != 3.0 || ciRes.Metrics["jsCount"] != 2 {
+		t.Fatalf("unexpected ci probe metrics: %+v", ciRes.Metrics)
+	}
+}
+
+func TestFormatCheckReportMarkdownAndGitHub(t *testing.T) {
+	t.Parallel()
+	scan := &WorkspaceScan{
+		RootDir: ".",
+		Metrics: graph.SnapshotMetrics{BizFiles: 10, BizLOC: 1200, HardFindings: 1},
+		Findings: []lang.Finding{
+			{Rule: "go/loop-sql-query", Severity: lang.SeverityHard, Lang: "go", File: "internal/a.go", Line: 42, Detail: "N+1 query"},
+		},
+		CustomMetrics: map[string]float64{"webBundleKB": 305.5},
+	}
+	gate := GateResult{
+		Passed: false,
+		Violations: []GateViolation{
+			{Rule: "new-long-func", Target: "internal/a.go:42", Message: "func too long"},
+		},
+		Improvements: []string{"dup-lines 下降 20 -> 0"},
+	}
+	rep := BuildCheckReport(scan, gate, "ci", "origin/main", []string{"internal/a.go"})
+
+	md, err := FormatCheckReport(rep, "markdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md, "## CatScoop Check · FAIL (`ci`)") || !strings.Contains(md, "webBundleKB") || !strings.Contains(md, "origin/main") {
+		t.Fatalf("unexpected markdown output:\n%s", md)
+	}
+
+	gh, err := FormatCheckReport(rep, "github")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gh, "::error file=internal/a.go,line=42,title=CatScoop new-long-func::") ||
+		!strings.Contains(gh, "::error file=internal/a.go,line=42,title=CatScoop go/loop-sql-query::") ||
+		!strings.Contains(gh, "::notice title=CatScoop Ratchet::") {
+		t.Fatalf("unexpected github annotations:\n%s", gh)
 	}
 }

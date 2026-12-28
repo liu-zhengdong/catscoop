@@ -76,17 +76,17 @@ func printUsage() {
 	fmt.Print(`CatScoop（铲屎官）— 面向人机共建与 RSI 的多语言 AST 工程度量工作台
 
 用法:
-  catscoop check    [dir] [--no-probes] [--ratchet-file .catscoop.ratchet.json] [--json]
-  catscoop ratchet  [dir] [--init] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
+  catscoop check    [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
+  catscoop ratchet  [dir] [--init] [--ci|--local] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
   catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java] [--json]
-  catscoop probe    run [dir] [--save] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
+  catscoop probe    run [dir] [--stage all|local|ci] [--save] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
   catscoop metric   push [dir] key=val [key2=val2...] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
-  catscoop query    [dir] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
+  catscoop query    [dir] [--ci|--local] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
   catscoop skill    [--install [dir]]
   catscoop scan     [dir...] [--limit 200] [--force] [--no-probes] [--data ~/.catscoop/catscoop.db]
   catscoop bench    record|import [dir] [--file bench-history.json] [--bench .] [--data ~/.catscoop/catscoop.db]
   catscoop ci       sync [dir] [--limit 60] [--data ~/.catscoop/catscoop.db]
-  catscoop serve    [dir...] [--addr 127.0.0.1:7390] [--limit 200] [--data ~/.catscoop/catscoop.db]
+  catscoop serve    [dir...] [--addr 127.0.0.1:7390] [--token ...] [--limit 200] [--data ~/.catscoop/catscoop.db]
 `)
 }
 
@@ -119,18 +119,32 @@ func runCheck(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
 	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
-	asJSON := fs.Bool("json", false, "output JSON")
+	ciMode := fs.Bool("ci", false, "run CI-stage probes (auto-enabled when CI=true)")
+	localMode := fs.Bool("local", false, "force local-stage probes even when CI=true")
+	baseRef := fs.String("base", "", "optional base git ref for PR diff highlights (e.g. origin/main)")
+	format := fs.String("format", "text", "output format: text | json | markdown | github")
+	asJSON := fs.Bool("json", false, "shorthand for --format json")
+	summaryFile := fs.String("summary-file", "", "append Markdown summary to file (e.g. $GITHUB_STEP_SUMMARY)")
+	pushURL := fs.String("push", strings.TrimSpace(os.Getenv("CATSCOOP_SERVER")), "optional CatScoop server URL to push results")
+	pushToken := fs.String("token", strings.TrimSpace(os.Getenv("CATSCOOP_TOKEN")), "optional Bearer token for --push")
+	repoName := fs.String("repo", "", "optional repo name override for --push")
+	ciDuration := fs.Float64("ci-duration", 0, "optional measured CI duration in seconds for --push")
 	_ = parseFlexible(fs, args)
 	dir := "."
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
+	}
+	stage := engine.DetectStage(*ciMode, *localMode)
+	outFmt := *format
+	if *asJSON {
+		outFmt = "json"
 	}
 
 	scan, err := engine.ScanWorkspace(dir)
 	if err != nil {
 		return err
 	}
-	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes); err != nil {
+	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes, stage); err != nil {
 		return err
 	}
 	rPath := *ratchetFile
@@ -145,35 +159,27 @@ func runCheck(args []string) error {
 		return err
 	}
 	res := engine.EvaluateRatchet(scan, r)
-	if *asJSON {
-		b, _ := json.MarshalIndent(map[string]any{
-			"metrics": scan.Metrics,
-			"custom":  scan.CustomMetrics,
-			"probes":  scan.ProbeRuns,
-			"result":  res,
-		}, "", "  ")
-		fmt.Println(string(b))
-	} else {
-		status := "PASS"
-		if !res.Passed {
-			status = "FAIL"
+	var changed []string
+	if strings.TrimSpace(*baseRef) != "" {
+		changed, err = engine.DiffFilesAgainstBase(scan.RootDir, *baseRef)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[catscoop] 提示：%v\n", err)
 		}
-		fmt.Printf("[catscoop] %s (%.1fms) · 文件 %d (%d LOC) · AST红线 %d · 净耦合 %d · 环节点 %d · 重复率 %.1f%% · 债务 %d",
-			status, scan.ElapsedMs, scan.Metrics.BizFiles, scan.Metrics.BizLOC,
-			scan.Metrics.HardFindings, scan.Metrics.NetCouplingEdges, scan.Metrics.CycleNodes,
-			scan.Metrics.DupRate, scan.Metrics.DebtMarkers)
-		if len(scan.CustomMetrics) > 0 {
-			fmt.Printf(" · 自定义指标 %d", len(scan.CustomMetrics))
+	}
+	rep := engine.BuildCheckReport(scan, res, stage, *baseRef, changed)
+	out, err := engine.FormatCheckReport(rep, outFmt)
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	if strings.TrimSpace(*summaryFile) != "" {
+		if err := engine.WriteSummaryFile(*summaryFile, rep); err != nil {
+			fmt.Fprintf(os.Stderr, "[catscoop] 写入 summary 失败：%v\n", err)
 		}
-		fmt.Println()
-		for _, v := range res.Violations {
-			fmt.Printf("  FAIL [%s] %s\n", v.Rule, v.Message)
-		}
-		for _, imp := range res.Improvements {
-			fmt.Printf("  UP   %s\n", imp)
-		}
-		if len(res.Improvements) > 0 && res.Passed {
-			fmt.Println("  提示：运行 `catscoop ratchet` 可单向收紧基线")
+	}
+	if strings.TrimSpace(*pushURL) != "" {
+		if err := engine.PushCheckReport(*pushURL, *pushToken, *repoName, rep, *ciDuration); err != nil {
+			fmt.Fprintf(os.Stderr, "[catscoop] 推送至看板失败（不影响门禁裁决）：%v\n", err)
 		}
 	}
 	if !res.Passed {
@@ -187,6 +193,8 @@ func runRatchet(args []string) error {
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
 	initMode := fs.Bool("init", false, "initialize ratchet baseline")
 	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
+	ciMode := fs.Bool("ci", false, "include CI-stage probes")
+	localMode := fs.Bool("local", false, "force local-stage probes")
 	_ = parseFlexible(fs, args)
 	dir := "."
 	if fs.NArg() > 0 {
@@ -197,7 +205,7 @@ func runRatchet(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes); err != nil {
+	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes, engine.DetectStage(*ciMode, *localMode)); err != nil {
 		return err
 	}
 	rPath := *ratchetFile
@@ -444,6 +452,7 @@ func runServe(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:7390", "HTTP listen address")
 	limit := fs.Int("limit", 200, "max commits when scanning startup repos")
 	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
+	token := fs.String("token", strings.TrimSpace(os.Getenv("CATSCOOP_TOKEN")), "optional Bearer token protecting write APIs")
 	_ = parseFlexible(fs, args)
 
 	st, err := store.Open(*dbPath)
@@ -462,11 +471,15 @@ func runServe(args []string) error {
 			stats.RepoID, stats.Commits, stats.BlobsParsed, stats.BlobsCached, stats.ElapsedMs)
 	}
 
-	srv := server.New(st, version)
+	srv := server.New(st, version).WithAuthToken(*token)
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("[catscoop] 铲屎官工作台已启动：http://%s（数据：%s）\n", ln.Addr().String(), *dbPath)
+	if *token != "" {
+		fmt.Printf("[catscoop] 铲屎官工作台已启动（写接口已启用 Token 鉴权）：http://%s（数据：%s）\n", ln.Addr().String(), *dbPath)
+	} else {
+		fmt.Printf("[catscoop] 铲屎官工作台已启动：http://%s（数据：%s）\n", ln.Addr().String(), *dbPath)
+	}
 	return http.Serve(ln, srv.Handler())
 }

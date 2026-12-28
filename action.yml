@@ -1,0 +1,90 @@
+name: "CatScoop Anti-Rot Check"
+description: "Run CatScoop multi-language AST & custom ratchet gate in CI with PR annotations and step summaries."
+branding:
+  icon: "shield"
+  color: "orange"
+
+inputs:
+  dir:
+    description: "Target repository directory to check"
+    required: false
+    default: "."
+  version:
+    description: "CatScoop release tag (e.g. v0.2.0 or latest)"
+    required: false
+    default: "latest"
+  base:
+    description: "Optional base git ref for PR diff highlights (e.g. origin/main)"
+    required: false
+    default: ""
+  format:
+    description: "Output format: github | markdown | text | json"
+    required: false
+    default: "github"
+  ratchet-file:
+    description: "Path to ratchet baseline JSON"
+    required: false
+    default: ".catscoop.ratchet.json"
+  push-url:
+    description: "Optional self-hosted CatScoop server URL to push CI metrics"
+    required: false
+    default: ""
+  push-token:
+    description: "Optional Bearer token for --push"
+    required: false
+    default: ""
+  no-probes:
+    description: "Skip executing custom probes from .catscoop.json"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install CatScoop binary
+      shell: bash
+      env:
+        CATSCOOP_VERSION: ${{ inputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        BIN="${RUNNER_TEMP}/catscoop"
+        if [ -f "${ACTION_PATH}/scripts/install.sh" ]; then
+          if INSTALL_DIR="${RUNNER_TEMP}" sh "${ACTION_PATH}/scripts/install.sh" 2>/dev/null; then
+            echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
+            exit 0
+          fi
+        fi
+        # Fallback: build CLI directly from action checkout when no prebuilt release exists yet
+        echo "No prebuilt release found for ${CATSCOOP_VERSION}; building CLI from source..."
+        (cd "${ACTION_PATH}" && CGO_ENABLED=0 go build \
+          -tags "grammar_subset grammar_subset_go grammar_subset_java grammar_subset_typescript grammar_subset_tsx" \
+          -trimpath -ldflags "-s -w" -o "${BIN}" ./cmd/catscoop)
+        echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
+
+    - name: Run CatScoop CI check
+      shell: bash
+      env:
+        INPUT_DIR: ${{ inputs.dir }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_RATCHET: ${{ inputs.ratchet-file }}
+        INPUT_PUSH_URL: ${{ inputs.push-url }}
+        CATSCOOP_TOKEN: ${{ inputs.push-token }}
+        INPUT_NO_PROBES: ${{ inputs.no-probes }}
+      run: |
+        set -euo pipefail
+        ARGS=(check "${INPUT_DIR}" --ci --format "${INPUT_FORMAT}" --ratchet-file "${INPUT_RATCHET}")
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          ARGS+=(--summary-file "${GITHUB_STEP_SUMMARY}")
+        fi
+        if [ -n "${INPUT_BASE}" ]; then
+          ARGS+=(--base "${INPUT_BASE}")
+        fi
+        if [ -n "${INPUT_PUSH_URL}" ]; then
+          ARGS+=(--push "${INPUT_PUSH_URL}")
+        fi
+        if [ "${INPUT_NO_PROBES}" = "true" ]; then
+          ARGS+=(--no-probes)
+        fi
+        catscoop "${ARGS[@]}"
