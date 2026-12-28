@@ -179,3 +179,93 @@ func TestStaticAssetsNotShadowedBySPAFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomSpecMetricsAndDeclarativeViewsAPI(t *testing.T) {
+	t.Parallel()
+	repoDir := initTempGitRepo(t)
+	specJSON := `{
+  "version": 1,
+  "metrics": [
+    {"key": "branchPerK", "name": "千行分支", "unit": "/kLOC", "direction": "lower", "expr": "branches / max(bizLoc / 1000, 0.01)"},
+    {"key": "apkMB", "name": "安装包体积", "unit": "MB", "direction": "lower"}
+  ],
+  "views": [
+    {
+      "id": "custom-release",
+      "title": "发版体检",
+      "blocks": [
+        {"type": "kpi_strip", "metrics": ["branchPerK", "apkMB"]},
+        {"type": "findings", "rulePrefix": "go/"}
+      ]
+    }
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(repoDir, engine.DefaultSpecFile), []byte(specJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	stats, err := engine.ScanRepoHistory(st, repoDir, engine.ScanOptions{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(server.New(st, "test").Handler())
+	defer srv.Close()
+
+	// Push external custom metric onto HEAD
+	postResp, err := http.Post(
+		srv.URL+"/api/repos/"+stats.RepoID+"/metrics",
+		"application/json",
+		strings.NewReader(`{"metrics":{"apkMB":18.4}}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /metrics -> %d", postResp.StatusCode)
+	}
+
+	resp, err := http.Get(srv.URL + "/api/repos/" + stats.RepoID + "/overview?range=60")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var ov struct {
+		Commits []store.CommitRow      `json:"commits"`
+		Spec    engine.RepoSpecSummary `json:"spec"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ov); err != nil {
+		t.Fatal(err)
+	}
+	if !ov.Spec.HasFile || len(ov.Spec.Views) != 1 || ov.Spec.Views[0].ID != "custom-release" {
+		t.Fatalf("expected declarative view in overview spec, got %+v", ov.Spec)
+	}
+	latestCustom := ov.Commits[len(ov.Commits)-1].Metrics.Custom
+	if latestCustom["apkMB"] != 18.4 {
+		t.Fatalf("expected pushed apkMB=18.4 on HEAD, got %+v", latestCustom)
+	}
+	if _, ok := latestCustom["branchPerK"]; !ok {
+		t.Fatalf("expected formula metric branchPerK backfilled, got %+v", latestCustom)
+	}
+
+	// Verify rulePrefix & pathPrefix filtering on /hotspots
+	hResp, err := http.Get(srv.URL + "/api/repos/" + stats.RepoID + "/hotspots?tab=findings&rulePrefix=go/&pathPrefix=internal/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hResp.Body.Close()
+	var hBody map[string]any
+	if err := json.NewDecoder(hResp.Body).Decode(&hBody); err != nil {
+		t.Fatal(err)
+	}
+	if int(hBody["total"].(float64)) != 1 {
+		t.Fatalf("expected 1 filtered finding, got %+v", hBody)
+	}
+}

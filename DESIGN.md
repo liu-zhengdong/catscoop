@@ -1,50 +1,125 @@
 # CatScoop（铲屎官）架构设计
 
-## 问题
+## 愿景与定位
 
-AI 编程与高频团队协作让代码库在数周内悄悄膨胀：巨石文件、跨层耦合、循环依赖、短期反复返工和框架级 N+1 / 生命周期陷阱远比单行语法错误致命。现有静态单页看板把全量历史与内部拓扑塞进单个 JSON，仓库稍大就会加载卡顿；且规则与目录约定耦合于单一项目。
+CatScoop 是面向 **人机共建与 RSI（递归自进化）** 的工程度量 CLI 与自托管工作台（纯 Go 零 CGO + SQLite WAL + 内嵌 React 前端）。
 
-CatScoop 是面向 **Go / TypeScript·React / Java** 的自托管单二进制防腐化引擎与监控工作台（纯 Go 零 CGO + SQLite WAL + 内嵌前端）。
+传统静态分析工具（SonarQube 等）把规则与页面写死，换一个业务场景就改不动；通用 BI（Grafana 等）过于沉重且与 Git / 代码结构脱节；而让 Agent 临时写一次性脚本和静态页面，换会话即遗忘、无历史曲线也无物理门禁。
+
+CatScoop 将边界切在最薄的四个正交原语上：
+1. **多语言 AST 底座**：内置 Go / TypeScript·React / Java 零编译结构分析、拓扑图、循环依赖、AST 红线、基准与 CI 时序。
+2. **自定义指标与探针（`.catscoop.json`）**：支持基于内置指标的四则派生公式（自动回填全部历史提交），以及遵循 Unix JSON 协议的任意可执行探针 / `metric push` 外部打点，与内置指标同路径进入曲线与病灶表。
+3. **单向物理棘轮（`.catscoop.ratchet.json`）**：内置结构指标与自定义指标共享同一单向门禁（只许变好、退步硬拦、`catscoop ratchet` 单向收紧），充当 Agent 递归自进化（RSI）的客观尺子。
+4. **声明式看板与 Agent 协议**：通过 `.catscoop.json` / `.catscoop/views/*.json` 组合内置渲染积木（`kpi_strip`、`trend_chart`、`findings`、`hotspots`），零编译动态长出专属监控仓；通过 `catscoop skill` 一键向任意编码 Agent 交付共建协议，人只提业务反馈，Agent 负责组合指标、拼看板与收紧尺子。
 
 ## 调用方用法
 
 ```sh
-# 1. CI / 本地单向棘轮门禁（毫秒级，不启服务）
-catscoop check
-catscoop ratchet [--init]
-catscoop hotspots [--top 15] [--json]
+# 1. CI / 本地单向棘轮门禁（自动执行内置 AST + .catscoop.json 探针与公式）
+catscoop check    [dir] [--no-probes] [--json]
+catscoop ratchet  [dir] [--init]
 
-# 2. 增量回放 Git 历史并落盘（按 blob_sha 缓存 AST 摘要）
-catscoop scan [repo_path] [--limit 240]
+# 2. 自定义探针、外部打点与 Agent 查询
+catscoop probe run  [dir] [--save] [--commit HEAD]
+catscoop metric push [dir] binary_mb=18.2 cold_start_ms=420 [--commit HEAD]
+catscoop query      [dir] [--range 60]
+catscoop skill      [--install [dir]]
 
-# 3. 启动自托管多仓工作台（自动打开/监听局域网）
-catscoop serve [repo_path...] [--addr :7390] [--data ~/.catscoop/catscoop.db]
+# 3. 历史回放、基准/CI 同步与动态工作台
+catscoop scan   [dir...] [--limit 200]
+catscoop bench  record|import [dir] [--file bench-history.json]
+catscoop ci     sync [dir] [--limit 60]
+catscoop serve  [dir...] [--addr 127.0.0.1:7390] [--data ~/.catscoop/catscoop.db]
+```
+
+## 仓库共建契约（`.catscoop.json`）
+
+仓库根目录可选放置 `.catscoop.json`（视图亦可拆至 `.catscoop/views/*.json`，按文件名排序合并）：
+
+```json
+{
+  "version": 1,
+  "metrics": [
+    {
+      "key": "testDensity",
+      "name": "千行测试密度",
+      "short": "测试密度",
+      "unit": "/kLOC",
+      "direction": "higher",
+      "expr": "testCases / max(bizLoc / 1000, 0.1)",
+      "ratchet": true
+    },
+    {
+      "key": "bundleJsKB",
+      "name": "前端 JS 包体",
+      "short": "JS 包体",
+      "unit": "KB",
+      "direction": "lower",
+      "threshold": 400,
+      "ratchet": true
+    }
+  ],
+  "probes": [
+    {
+      "id": "web-bundle",
+      "cmd": "sh -c '...'",
+      "timeoutSec": 15,
+      "runOn": "both"
+    }
+  ],
+  "views": [
+    {
+      "id": "quality",
+      "title": "质量洞察",
+      "subtitle": "自定义派生指标与探针组合视图",
+      "blocks": [
+        { "type": "kpi_strip", "metrics": ["testDensity", "bundleJsKB", "complexity", "churnRate"] },
+        { "type": "trend_chart", "title": "关键指标演化", "metrics": ["testDensity", "bundleJsKB", "branches"] },
+        { "type": "findings", "title": "规则与探针发现", "rulePrefix": "" },
+        { "type": "hotspots", "title": "高频病灶", "tab": "hotspots", "limit": 20 }
+      ]
+    }
+  ]
+}
+```
+
+可执行探针遵循最小 stdout JSON 协议：
+
+```json
+{
+  "metrics": { "bundleJsKB": 309.7 },
+  "findings": [
+    { "rule": "bundle/oversize", "severity": "warn", "file": "web/dist/app.js", "line": 1, "detail": "..." }
+  ]
+}
 ```
 
 ## 系统形状
 
 ```text
-cmd/catscoop/            # 单二进制入口：check | ratchet | hotspots | scan | serve
+cmd/catscoop/            # 单二进制入口：check | ratchet | hotspots | probe | metric | query | skill | scan | bench | ci | serve
 internal/
 ├── lang/                # 语言注册表 + 统一 FileIR（所有语言输出同构摘要）
 │   ├── golang/          # go/parser + go/ast 原生分析与性能红线
 │   ├── tsreact/         # gotreesitter(ts/tsx) + React Hook/Effect/import type 分析
 │   └── java/            # gotreesitter(java) + Spring/JPA 分层、循环DAO、事务、宽实体
 ├── graph/               # 语言无关图与度量：模块拓扑、Tarjan 环、分层越权、归一化查重、复杂度指数
-├── store/               # SQLite WAL（modernc.org/sqlite）：repos / blob_ir / commits / repo_snapshots
-├── engine/              # Git 增量回放（cat-file --batch）、并发 Blob 解析、返工/守恒量、单向棘轮
-└── server/              # 分片 REST API + Webhook 触发 + embed 前端静态资源
-web/                     # React 19 + TypeScript + Vite + Lucide（编译嵌入 internal/server/webdist）
+├── store/               # SQLite WAL：repos / blob_ir / commits / repo_snapshots / bench_runs / ci_runs / custom_metrics
+├── engine/              # Git 增量回放、并发解析、单向棘轮、.catscoop.json 规约、安全公式求值、探针执行、Agent 协议
+└── server/              # 分片 REST API（实时叠加 custom_metrics、公式与声明式视图）+ embed 前端
+web/                     # React 19 + TypeScript + Vite + Lucide（统一指标目录 + 内置三仓 + CustomCabin 积木渲染器）
 ```
 
 ### 关键不变量
 
-1. **统一结构 IR**：`lang.Analyzer` 仅接受 `(relPath, src)` 并返回 `FileIR`，不感知 Git、SQLite 或 HTTP；新增语言只需实现该接口并登记在 `lang/registry.go`。
-2. **内容寻址 Blob 缓存**：`blob_ir(analyzer_ver, blob_sha)` 按 Git 对象哈希持久化，历史回放与增量同步对未变动文件零重复解析。
-3. **分片按需读取**：前端首屏仅拉 `/overview`（摘要指标 + 当前窗口标量曲线）；外层模块拓扑走 `/topology`，点击模块才按需拉 `/topology/{module}` 文件子图；病灶/巨石/重复走 `/hotspots` 分页查询。
-4. **纯 Go 零 CGO**：使用标准库 `go/parser` + 纯 Go `gotreesitter`（配合 `grammar_subset` 构建标签）+ 纯 Go `modernc.org/sqlite`，一条命令交叉编译 macOS / Linux / Windows 单二进制。
+1. **统一结构与指标主路径**：内置 AST 指标、派生公式指标与外部探针指标共享同一指标命名空间、历史曲线（`CommitMetrics.Custom`）、单向棘轮（`.catscoop.ratchet.json`）与前端渲染组件，无双轨实现。
+2. **零代码执行实时重载视图**：`catscoop serve` 读取 `.catscoop.json` 的公式与声明式视图为纯 JSON 解析（不执行外部命令），Agent 修改配置文件后浏览器刷新即见新看板；外部 shell 探针仅在显式 CLI（`check` / `probe run` / `scan`）执行，防止 Web 侧意外触发不可信脚本。
+3. **安全确定性公式引擎**：派生公式使用无副作用的递归下降算术解析器（`+ - * / ( )` 与 `min/max/abs/round`），除零安全兜底，无 `eval` 与图灵完备 DSL 负担。
+4. **内容寻址 Blob 缓存与分片加载**：`blob_ir(analyzer_ver, blob_sha)` 按 Git 哈希持久化；前端按仓、按模块、按分页拉取，避免巨石 JSON 阻塞首屏。
+5. **纯 Go 零 CGO**：标准库 `go/parser` + `gotreesitter`（`grammar_subset` 构建标签）+ `modernc.org/sqlite`，一条命令交叉编译 macOS / Linux / Windows 单二进制。
 
 ## 选型取舍与接受的代价
 
-- **选择统一 `FileIR` + `blob_ir` 缓存**，否决按语言分表存完整 AST（避免 schema 随语言膨胀与磁盘暴涨）。
-- **接受语法级 AST 探针的静态边界**：不做完整 Maven/Gradle/tsc 编译期全程序类型推导，换取**零编译依赖、毫秒级扫描、可回放数百个历史 commit** 的核心能力；规则严格收敛在结构级、低误报高杠杆项，并通过 `// catscoop:allow <reason>` 支持显式豁免。
+- **选择声明式 JSON 视图 + Unix 探针管道，否决 WASM 插件 SDK 与网页拖拽 BI 编辑器**：换取 Agent 10–30 行纯文本即可组合新指标和新看板、零编译、天然随 Git 版本演进的极简协作体验。
+- **选择统一 `FileIR` + `blob_ir` 缓存**，否决按语言分表存完整 AST，避免 schema 随语言膨胀。
+- **接受语法级 AST 探针的静态边界**：不做编译期全程序类型推导，换取零编译依赖、毫秒级扫描与数百提交历史回放；领域深度检查交由项目自定义探针补齐，并通过 `// catscoop:allow <reason>` 支持显式豁免。

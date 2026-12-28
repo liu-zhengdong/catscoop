@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "metrics": [
+    {
+      "key": "webBundleKB",
+      "name": "内嵌前端 JS 包体",
+      "short": "JS 包体",
+      "desc": "internal/server/webdist/assets/*.js 实际产物体积，防止前端依赖无意识膨胀",
+      "unit": "KB",
+      "color": "#2383e2",
+      "direction": "lower",
+      "threshold": 420,
+      "thresholdLabel": "420 KB 预算线",
+      "decimals": 1,
+      "ratchet": true,
+      "ratchetBuffer": 30
+    },
+    {
+      "key": "branchDensity",
+      "name": "百行控制流密度",
+      "short": "分支密度",
+      "desc": "每 100 行非测试业务代码包含的条件/循环分支数",
+      "unit": "/100L",
+      "color": "#84259c",
+      "direction": "lower",
+      "threshold": 18,
+      "thresholdLabel": "18 分支/百行",
+      "decimals": 2,
+      "expr": "branches / max(bizLoc / 100, 1)",
+      "ratchet": true,
+      "ratchetBuffer": 1.5
+    },
+    {
+      "key": "testDensity",
+      "name": "千行测试密度",
+      "short": "测试密度",
+      "desc": "每 1,000 行业务代码对应的 AST 静态测试用例数（越高越稳）",
+      "unit": "/kLOC",
+      "color": "#0f7b6c",
+      "direction": "higher",
+      "decimals": 2,
+      "expr": "testCases / max(bizLoc / 1000, 0.1)"
+    },
+    {
+      "key": "surfacePerKLoc",
+      "name": "千行接口表面积",
+      "short": "表面积密度",
+      "desc": "每 1,000 行业务代码暴露的 HTTP 路由与数据表总数",
+      "unit": "/kLOC",
+      "color": "#c47f17",
+      "direction": "lower",
+      "decimals": 2,
+      "expr": "surface / max(bizLoc / 1000, 0.1)"
+    }
+  ],
+  "probes": [
+    {
+      "id": "web-bundle-size",
+      "name": "前端 JS 产物体积探针",
+      "cmd": "total=0; for f in internal/server/webdist/assets/*.js; do [ -f \"$f\" ] && total=$((total + $(wc -c < \"$f\"))); done; awk -v b=\"$total\" 'BEGIN{printf \"{\\\"metrics\\\":{\\\"webBundleKB\\\":%.1f}}\\n\", b/1024}'",
+      "timeoutSec": 10,
+      "runOn": "both"
+    }
+  ],
+  "views": [
+    {
+      "id": "quality",
+      "title": "质量洞察",
+      "subtitle": "由 .catscoop.json 声明式拼装的自定义监控仓（无需重编前端）",
+      "blocks": [
+        {
+          "type": "kpi_strip",
+          "metrics": ["webBundleKB", "branchDensity", "testDensity", "surfacePerKLoc"]
+        },
+        {
+          "type": "trend_chart",
+          "title": "自定义密度与包体演化",
+          "subtitle": "派生公式自动回填全部历史提交，外部探针随 scan / probe run 叠加记录",
+          "metrics": ["branchDensity", "testDensity", "surfacePerKLoc", "webBundleKB"]
+        },
+        {
+          "type": "findings",
+          "title": "全仓规则与探针告警",
+          "subtitle": "合并内置 AST 守卫与自定义探针输出",
+          "limit": 20
+        },
+        {
+          "type": "hotspots",
+          "title": "复杂函数 Top 15",
+          "subtitle": "优先拆解高分支与超长函数",
+          "tab": "hotspots",
+          "limit": 15
+        }
+      ]
+    }
+  ]
+}

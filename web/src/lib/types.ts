@@ -35,6 +35,50 @@ export interface CommitMetrics {
   ciConclusion?: string;
   ciRunId?: number;
   langTests?: Record<string, number>;
+  custom?: Record<string, number>;
+}
+
+export interface CustomMetricSpec {
+  key: string;
+  name: string;
+  short?: string;
+  desc?: string;
+  unit?: string;
+  color?: string;
+  direction?: "lower" | "higher" | "neutral";
+  threshold?: number;
+  thresholdLabel?: string;
+  decimals?: number;
+  expr?: string;
+  ratchet?: boolean;
+}
+
+export interface ViewBlockSpec {
+  type: "kpi_strip" | "trend_chart" | "findings" | "hotspots";
+  title?: string;
+  subtitle?: string;
+  metrics?: string[];
+  compare?: string;
+  tab?: "hotspots" | "monoliths" | "subsystems" | "duplicates";
+  rulePrefix?: string;
+  pathPrefix?: string;
+  lang?: string;
+  severity?: string;
+  limit?: number;
+}
+
+export interface ViewSpec {
+  id: string;
+  title: string;
+  subtitle?: string;
+  blocks: ViewBlockSpec[];
+}
+
+export interface RepoSpecSummary {
+  hasFile: boolean;
+  metrics?: CustomMetricSpec[];
+  views?: ViewSpec[];
+  probesCount: number;
 }
 
 export interface RepoRecord {
@@ -100,6 +144,7 @@ export interface OverviewResponse {
   commits: CommitRow[];
   ciMeasured?: number;
   benchCount?: number;
+  spec?: RepoSpecSummary;
 }
 
 export interface ModuleNode {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AddRepoModal } from "./components/AddRepoModal";
 import { AuthorLedger } from "./components/AuthorLedger";
+import { CustomCabin } from "./components/CustomCabin";
 import { EvoCabin } from "./components/EvoCabin";
 import { HeroBanner, type CabinKey } from "./components/HeroBanner";
 import { HotspotsPanel } from "./components/HotspotsPanel";
@@ -115,7 +116,7 @@ export function App() {
       const params = new URLSearchParams(window.location.search);
       const urlRepo = params.get("repo");
       const urlCabin = params.get("cabin");
-      if (urlCabin === "perf" || urlCabin === "evo" || urlCabin === "struct") {
+      if (urlCabin) {
         setCabin(urlCabin);
       }
       if (urlRepo && list.some((r) => r.id === urlRepo)) {
@@ -191,6 +192,8 @@ export function App() {
 
   const activeRepo = repos.find((r) => r.id === activeRepoId) || overview?.repo || null;
   const latest = overview?.commits[overview.commits.length - 1]?.m;
+  const customViews = overview?.spec?.views || [];
+  const activeCustomView = customViews.find((v) => v.id === cabin) || null;
 
   return (
     <div className="page-shell">
@@ -199,6 +202,7 @@ export function App() {
         activeRepo={activeRepo}
         latest={latest}
         cabin={cabin}
+        customViews={customViews}
         axisMode={axisMode}
         range={range}
         theme={theme}
@@ -228,6 +232,14 @@ export function App() {
           <PerfCabin
             repoId={activeRepoId}
             repoPath={activeRepo?.path || "."}
+            axisMode={axisMode}
+            refreshKey={refreshKey}
+          />
+        ) : activeCustomView && overview ? (
+          <CustomCabin
+            repoId={activeRepoId}
+            view={activeCustomView}
+            overview={overview}
             axisMode={axisMode}
             refreshKey={refreshKey}
           />

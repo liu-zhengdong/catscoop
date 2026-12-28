@@ -47,42 +47,43 @@ type CommitRow struct {
 }
 
 type CommitMetrics struct {
-	Complexity       float64        `json:"complexity"`
-	Surface          int            `json:"surface"`
-	Routes           int            `json:"routes"`
-	Tables           int            `json:"tables"`
-	Branches         int            `json:"branches"`
-	DepEdges         int            `json:"depEdges"`
-	BizLOC           int            `json:"bizLoc"`
-	TestLOC          int            `json:"testLoc"`
-	TotalLOC         int            `json:"totalLoc"`
-	TestCases        int            `json:"testCases"`
-	TestRatio        float64        `json:"testRatio"`
-	WeightedFileLOC  int            `json:"wFileLoc"`
-	MonolithFiles    int            `json:"bigFiles"`
-	LongFuncs        int            `json:"longFuncs"`
-	NetCouplingEdges int            `json:"couplingEdges"`
-	CycleNodes       int            `json:"cycleNodes"`
-	CycleRate        float64        `json:"cycleRate"`
-	HardFindings     int            `json:"hardFindings"`
-	WarnFindings     int            `json:"warnFindings"`
-	DebtMarkers      int            `json:"debtMarkers"`
-	TestSkips        int            `json:"testSkips"`
-	DupLines         int            `json:"dupLines"`
-	DupRate          float64        `json:"dupRate"`
-	BootKB           float64        `json:"bootKB"`
-	WsKB             float64        `json:"wsKB"`
-	CogTokK          float64        `json:"cogTokK"`
-	Mass20           int            `json:"mass20"`
-	ChurnRate        float64        `json:"churnRate"`
-	ReworkRate       float64        `json:"reworkRate"`
-	AdrChanged       bool           `json:"adrChanged,omitempty"`
-	AdrChanges20     int            `json:"adrChanges20"`
-	InnerFixes       int            `json:"innerFixes,omitempty"`
-	CISec            *float64       `json:"ciSec,omitempty"`
-	CIConclusion     string         `json:"ciConclusion,omitempty"`
-	CIRunID          int64          `json:"ciRunId,omitempty"`
-	LangTests        map[string]int `json:"langTests,omitempty"`
+	Complexity       float64            `json:"complexity"`
+	Surface          int                `json:"surface"`
+	Routes           int                `json:"routes"`
+	Tables           int                `json:"tables"`
+	Branches         int                `json:"branches"`
+	DepEdges         int                `json:"depEdges"`
+	BizLOC           int                `json:"bizLoc"`
+	TestLOC          int                `json:"testLoc"`
+	TotalLOC         int                `json:"totalLoc"`
+	TestCases        int                `json:"testCases"`
+	TestRatio        float64            `json:"testRatio"`
+	WeightedFileLOC  int                `json:"wFileLoc"`
+	MonolithFiles    int                `json:"bigFiles"`
+	LongFuncs        int                `json:"longFuncs"`
+	NetCouplingEdges int                `json:"couplingEdges"`
+	CycleNodes       int                `json:"cycleNodes"`
+	CycleRate        float64            `json:"cycleRate"`
+	HardFindings     int                `json:"hardFindings"`
+	WarnFindings     int                `json:"warnFindings"`
+	DebtMarkers      int                `json:"debtMarkers"`
+	TestSkips        int                `json:"testSkips"`
+	DupLines         int                `json:"dupLines"`
+	DupRate          float64            `json:"dupRate"`
+	BootKB           float64            `json:"bootKB"`
+	WsKB             float64            `json:"wsKB"`
+	CogTokK          float64            `json:"cogTokK"`
+	Mass20           int                `json:"mass20"`
+	ChurnRate        float64            `json:"churnRate"`
+	ReworkRate       float64            `json:"reworkRate"`
+	AdrChanged       bool               `json:"adrChanged,omitempty"`
+	AdrChanges20     int                `json:"adrChanges20"`
+	InnerFixes       int                `json:"innerFixes,omitempty"`
+	CISec            *float64           `json:"ciSec,omitempty"`
+	CIConclusion     string             `json:"ciConclusion,omitempty"`
+	CIRunID          int64              `json:"ciRunId,omitempty"`
+	LangTests        map[string]int     `json:"langTests,omitempty"`
+	Custom           map[string]float64 `json:"custom,omitempty"`
 }
 
 type BenchMetric struct {
@@ -253,6 +254,17 @@ CREATE TABLE IF NOT EXISTS ci_runs (
 	PRIMARY KEY (repo_id, sha),
 	FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS custom_metrics (
+	repo_id TEXT NOT NULL,
+	sha TEXT NOT NULL,
+	key TEXT NOT NULL,
+	value REAL NOT NULL,
+	ts INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (repo_id, sha, key),
+	FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_custom_metrics_repo_sha ON custom_metrics(repo_id, sha);
 `
 	if _, err := db.Exec(schema); err != nil {
 		return err

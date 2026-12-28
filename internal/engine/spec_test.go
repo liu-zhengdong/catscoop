@@ -1,0 +1,156 @@
+package engine
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/liu-zhengdong/catscoop/internal/graph"
+	"github.com/liu-zhengdong/catscoop/internal/lang"
+	"github.com/liu-zhengdong/catscoop/internal/store"
+)
+
+func TestEvalFormulaAndDerivedMetrics(t *testing.T) {
+	t.Parallel()
+	vars := map[string]float64{
+		"bizLoc":    10000,
+		"totalLoc":  12500,
+		"testCases": 45,
+		"branches":  1200,
+	}
+	cases := []struct {
+		expr string
+		want float64
+	}{
+		{"testCases / max(bizLoc / 1000, 0.1)", 4.5},
+		{"totalLoc-bizLoc", 2500},
+		{"(branches + 300) / 15", 100},
+		{"10 / 0", 0},
+		{"abs(-7.5) + min(4, 2, 9)", 9.5},
+		{"round(12.3456, 2)", 12.35},
+		{"test_cases / (biz_loc / 1000)", 4.5},
+	}
+	for _, tc := range cases {
+		got, err := EvalFormula(tc.expr, vars)
+		if err != nil {
+			t.Fatalf("EvalFormula(%q) error: %v", tc.expr, err)
+		}
+		if math.Abs(got-tc.want) > 1e-6 {
+			t.Fatalf("EvalFormula(%q) = %v, want %v", tc.expr, got, tc.want)
+		}
+	}
+
+	// Chained derived metrics
+	specs := []MetricSpec{
+		{Key: "testDensity", Expr: "testCases / max(bizLoc / 1000, 0.1)"},
+		{Key: "doubleDensity", Expr: "testDensity * 2"},
+	}
+	derived := EvalDerivedMetrics(vars, specs)
+	if math.Abs(derived["testDensity"]-4.5) > 1e-6 || math.Abs(derived["doubleDensity"]-9.0) > 1e-6 {
+		t.Fatalf("unexpected chained derived metrics: %+v", derived)
+	}
+
+	// ApplySpecToCommits backfills historical commits cleanly
+	commits := []store.CommitRow{
+		{Seq: 1, Metrics: store.CommitMetrics{BizLOC: 5000, TestCases: 20}},
+		{Seq: 2, Metrics: store.CommitMetrics{BizLOC: 10000, TestCases: 50}},
+	}
+	ApplySpecToCommits(commits, &RepoSpec{Metrics: specs})
+	if commits[0].Metrics.Custom["testDensity"] != 4 || commits[1].Metrics.Custom["doubleDensity"] != 10 {
+		t.Fatalf("unexpected commit backfill: %+v / %+v", commits[0].Metrics.Custom, commits[1].Metrics.Custom)
+	}
+}
+
+func TestLoadRepoSpecAndSplitViews(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	specJSON := `{
+  "version": 1,
+  "metrics": [{"key": "density", "name": "密度", "direction": "higher", "expr": "testCases / max(bizLoc/1000, 1)"}],
+  "views": [
+    {"id": "struct", "title": "should-be-ignored", "blocks": []},
+    {"id": "custom1", "title": "自定义一", "blocks": [{"type": "kpi_strip", "metrics": ["density"]}]}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(dir, DefaultSpecFile), []byte(specJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	viewsDir := filepath.Join(dir, filepath.FromSlash(DefaultViewsDir))
+	if err := os.MkdirAll(viewsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	viewJSON := `{"title": "发版体检", "blocks": [{"type": "findings", "rulePrefix": "probe/"}]}`
+	if err := os.WriteFile(filepath.Join(viewsDir, "release.json"), []byte(viewJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	spec, found, err := LoadRepoSpec(dir)
+	if err != nil || !found {
+		t.Fatalf("LoadRepoSpec failed: found=%v err=%v", found, err)
+	}
+	if len(spec.Views) != 2 {
+		t.Fatalf("expected 2 non-reserved views, got %+v", spec.Views)
+	}
+	if spec.Views[0].ID != "custom1" || spec.Views[1].ID != "release" {
+		t.Fatalf("unexpected view IDs: %+v", spec.Views)
+	}
+}
+
+func TestRunProbesAndCustomRatchet(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cmd := `printf '{"metrics":{"bundleKB":310.5,"score":88},"findings":[{"file":"a.go","line":7,"severity":"hard","detail":"demo"}]}'`
+	if runtime.GOOS == "windows" {
+		cmd = `echo {"metrics":{"bundleKB":310.5,"score":88},"findings":[{"file":"a.go","line":7,"severity":"hard","detail":"demo"}]}`
+	}
+	spec := &RepoSpec{
+		Metrics: []MetricSpec{
+			{Key: "bundleKB", Direction: "lower", Ratchet: true, RatchetBuffer: 10},
+			{Key: "score", Direction: "higher", Ratchet: true},
+		},
+		Probes: []ProbeSpec{
+			{ID: "demo", Cmd: cmd, TimeoutSec: 5, RunOn: "both"},
+		},
+	}
+	pr, err := RunProbes(dir, spec, "check")
+	if err != nil {
+		t.Fatalf("RunProbes error: %v", err)
+	}
+	if pr.Metrics["bundleKB"] != 310.5 || len(pr.Findings) != 1 || pr.Findings[0].Rule != "probe/demo" {
+		t.Fatalf("unexpected probe result: %+v", pr)
+	}
+
+	scan := &WorkspaceScan{
+		RootDir:       dir,
+		Files:         map[string]*lang.FileIR{},
+		Metrics:       graph.SnapshotMetrics{},
+		Spec:          spec,
+		CustomMetrics: map[string]float64{"bundleKB": 310.5, "score": 88},
+	}
+	r := BuildInitialRatchet(scan)
+	if len(r.Custom) != 2 {
+		t.Fatalf("expected 2 seeded custom ratchets, got %+v", r.Custom)
+	}
+
+	// Regression on both lower & higher metrics must fail
+	scan.CustomMetrics["bundleKB"] = 325 // > 310.5 + 10
+	scan.CustomMetrics["score"] = 80     // < 88
+	res := EvaluateRatchet(scan, &r)
+	if res.Passed || len(res.Violations) != 2 {
+		t.Fatalf("expected 2 custom ratchet violations, got %+v", res)
+	}
+
+	// Improvement on both metrics must pass and monotonically tighten
+	scan.CustomMetrics["bundleKB"] = 295.0
+	scan.CustomMetrics["score"] = 92.5
+	res = EvaluateRatchet(scan, &r)
+	if !res.Passed || len(res.Improvements) != 2 {
+		t.Fatalf("expected pass + 2 improvements, got %+v", res)
+	}
+	tight, count := TightenRatchet(scan, &r)
+	if count != 2 || tight.Custom["bundleKB"].Limit != 295.0 || tight.Custom["score"].Limit != 92.5 {
+		t.Fatalf("unexpected tightened ratchet: count=%d custom=%+v", count, tight.Custom)
+	}
+}

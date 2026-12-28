@@ -1,0 +1,70 @@
+package engine
+
+// AgentSkillMarkdown is the built-in co-building & RSI skill printed by `catscoop skill`.
+const AgentSkillMarkdown = `---
+name: catscoop
+description: >-
+  用 CatScoop（铲屎官）与人类共建领域指标、自定义探针、单向棘轮门禁、声明式专属看板，并开展工程防腐化 RSI（递归自进化）。
+  当用户反馈需要跟踪自定义指标、定制看板视角、收紧质量红线，或让 Agent 基于物理尺子重构瘦身时使用。
+---
+
+# CatScoop（铲屎官）人机共建与 RSI 协议
+
+CatScoop 内核提供 Go / TypeScript·React / Java 的零编译 AST 底座、Git 历史缓存、单向棘轮与动态工作台。
+你不需要修改 CatScoop 源码，只需在目标仓库维护纯文本 ` + "`.catscoop.json`" + ` 与 ` + "`.catscoop.ratchet.json`" + `，就能按用户反馈即时组合指标、拼出新看板，并用同一把物理尺子推进瘦身演进。
+
+## 1. 常用 CLI 原语
+
+` + "```sh" + `
+catscoop query [dir]                                # 查当前结构/自定义指标与棘轮余量（JSON）
+catscoop hotspots [dir] --json                      # 查 AST 红线、复杂度病灶、巨石与重复
+catscoop check [dir] [--json]                       # 跑内置 AST + 自定义探针 + 单向棘轮门禁
+catscoop ratchet [dir] [--init]                     # 初始化或单向收紧棘轮基线（只许变好）
+catscoop probe run [dir] --save                     # 单独跑自定义探针并落库到当前 commit
+catscoop metric push [dir] key=val [key2=val2...]   # 推入外部实测指标（包体/冷启/评测分等）
+catscoop scan [dir] [--limit 200]                   # 增量回放 Git 历史并执行 HEAD 探针
+catscoop serve [dir]                                # 启动动态工作台（改 .catscoop.json 刷新即生效）
+` + "```" + `
+
+## 2. 响应用户反馈的三板斧
+
+### A. 组合派生指标（零脚本、自动回填全部历史曲线）
+在仓库根目录 ` + "`.catscoop.json`" + ` 的 ` + "`metrics`" + ` 中加一条 ` + "`expr`" + `（支持 ` + "`+ - * / ( )`" + ` 与 ` + "`min/max/abs/round`" + `，可引用任意内置指标如 ` + "`bizLoc, testLoc, totalLoc, testCases, testRatio, branches, depEdges, surface, routes, tables, complexity, couplingEdges, cycleNodes, cycleRate, hardFindings, warnFindings, debtMarkers, dupLines, dupRate, bootKB, cogTokK, mass20, churnRate, reworkRate, ciSec`" + ` 以及自定义探针指标）：
+
+` + "```json" + `
+{
+  "key": "testDensity",
+  "name": "千行测试密度",
+  "short": "测试密度",
+  "unit": "/kLOC",
+  "direction": "higher",
+  "expr": "testCases / max(bizLoc / 1000, 0.1)",
+  "ratchet": true
+}
+` + "```" + `
+
+### B. 新增自定义探针（任意语言 10 行脚本即可接入）
+在 ` + "`.catscoop.json`" + ` 的 ` + "`probes`" + ` 中声明命令，脚本只要往 stdout 输出标准 JSON 即可同时产出指标与代码定位病灶：
+
+` + "```json" + `
+{
+  "metrics": { "bundleJsKB": 309.7, "txNested": 0 },
+  "findings": [
+    { "rule": "spring/tx-nested", "severity": "hard", "file": "src/OrderService.java", "line": 42, "detail": "事务嵌套" }
+  ]
+}
+` + "```" + `
+
+### C. 为用户拼出专属看板（声明式仓位，刷新即出）
+在 ` + "`.catscoop.json`" + ` 的 ` + "`views`" + `（或拆分到 ` + "`.catscoop/views/<id>.json`" + `）里组合 4 种原生积木：
+- ` + "`kpi_strip`" + `：` + "`metrics`" + ` 填入 2–6 个内置或自定义指标 key
+- ` + "`trend_chart`" + `：` + "`title`, `subtitle`, `metrics`" + `（可切换折线）与可选 ` + "`compare`" + `
+- ` + "`findings`" + `：` + "`title`, `rulePrefix`, `pathPrefix`, `lang`, `severity`" + `
+- ` + "`hotspots`" + `：` + "`title`, `tab` (`hotspots`|`monoliths`|`subsystems`|`duplicates`), `pathPrefix`, `lang`, `limit`" + `
+
+## 3. 棘轮与 RSI 纪律
+
+1. **只紧不松**：绝不通过手动调大 ` + "`.catscoop.ratchet.json`" + ` 躲避红灯；真正重构瘦身后运行 ` + "`catscoop ratchet`" + ` 单向收紧水位。
+2. **反馈即升尺**：用户每指出一类漏网隐患，优先沉淀为一条探针 + ` + "`ratchet: true`" + `（或 ` + "`severity: hard`" + ` 发现），确保换下一只 Agent 也能被同一把尺子兜住。
+3. **先查后改**：开启重构轮次前先跑 ` + "`catscoop query`" + ` 与 ` + "`catscoop hotspots --json`" + ` 找最高杠杆靶点；改完跑 ` + "`catscoop check`" + ` 客观验分，未过门禁不合入。
+`

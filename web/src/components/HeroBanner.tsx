@@ -1,14 +1,15 @@
 import { LayoutGrid, Moon, Plus, RefreshCw, Sun } from "lucide-react";
 import { fmtDate } from "../lib/metrics";
-import type { CommitMetrics, RepoRecord } from "../lib/types";
+import type { CommitMetrics, RepoRecord, ViewSpec } from "../lib/types";
 
-export type CabinKey = "struct" | "perf" | "evo";
+export type CabinKey = string;
 
 interface HeroBannerProps {
   repos: RepoRecord[];
   activeRepo: RepoRecord | null;
   latest?: CommitMetrics;
   cabin: CabinKey;
+  customViews?: ViewSpec[];
   axisMode: "commit" | "time";
   range: "60" | "180" | "all";
   theme: "light" | "dark";
@@ -50,6 +51,7 @@ export function HeroBanner({
   activeRepo,
   latest,
   cabin,
+  customViews,
   axisMode,
   range,
   theme,
@@ -126,13 +128,12 @@ export function HeroBanner({
 
               {activeRepo && (
                 <div className="seg" role="tablist" aria-label="监控视角">
-                  {(
-                    [
-                      ["struct", "工程结构"],
-                      ["perf", "性能基准"],
-                      ["evo", "进化闭环"],
-                    ] as const
-                  ).map(([k, lbl]) => (
+                  {[
+                    ["struct", "工程结构"],
+                    ["perf", "性能基准"],
+                    ["evo", "进化闭环"],
+                    ...(customViews || []).map((v) => [v.id, v.title] as const),
+                  ].map(([k, lbl]) => (
                     <button
                       key={k}
                       className={`seg-btn ${cabin === k ? "is-active" : ""}`}
@@ -186,7 +187,7 @@ export function HeroBanner({
                   时间轴
                 </button>
               </div>
-              {cabin === "struct" && (
+              {cabin !== "perf" && cabin !== "evo" && (
                 <div className="seg" role="group" aria-label="显示范围">
                   {(["60", "180", "all"] as const).map((r) => (
                     <button

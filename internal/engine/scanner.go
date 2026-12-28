@@ -68,6 +68,10 @@ type WorkspaceScan struct {
 	Findings      []lang.Finding
 	Duplicates    []graph.DupPair
 	DetectedLangs []string
+	Spec          *RepoSpec
+	HasSpec       bool
+	CustomMetrics map[string]float64
+	ProbeRuns     []ProbeRunSummary
 	ElapsedMs     float64
 }
 
@@ -370,9 +374,10 @@ func computeComplexity(m graph.SnapshotMetrics, b complexityBaseline) float64 {
 }
 
 type ScanOptions struct {
-	Limit int
-	Name  string
-	Force bool
+	Limit     int
+	Name      string
+	Force     bool
+	RunProbes bool
 }
 
 type ScanStats struct {
@@ -578,6 +583,9 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	}
 
 	latestCommit := rep.commitRows[len(rep.commitRows)-1]
+	if opts.RunProbes {
+		runScanHeadProbes(st, repoID, absPath, headSHA, latestCommit.TS, &findings)
+	}
 	evoReport := buildEvoReport(absPath, rep.curFiles, rep.headMetrics, rep.headOuter, findings, rep.fixHotspots, latestCommit.Metrics)
 	latestB, _ := json.Marshal(latestCommit.Metrics)
 	outerB, _ := json.Marshal(rep.headOuter)

@@ -61,12 +61,23 @@ export async function fetchPerf(id: string): Promise<PerfReport> {
 
 export async function fetchHotspots<T>(
   id: string,
-  params: { tab: string; lang?: string; severity?: string; q?: string; limit?: number; offset?: number },
+  params: {
+    tab: string;
+    lang?: string;
+    severity?: string;
+    rulePrefix?: string;
+    pathPrefix?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  },
 ): Promise<HotspotsResponse<T>> {
   const qs = new URLSearchParams();
   qs.set("tab", params.tab);
   if (params.lang && params.lang !== "all") qs.set("lang", params.lang);
   if (params.severity && params.severity !== "all") qs.set("severity", params.severity);
+  if (params.rulePrefix) qs.set("rulePrefix", params.rulePrefix);
+  if (params.pathPrefix) qs.set("pathPrefix", params.pathPrefix);
   if (params.q) qs.set("q", params.q);
   if (params.limit) qs.set("limit", String(params.limit));
   if (params.offset) qs.set("offset", String(params.offset));

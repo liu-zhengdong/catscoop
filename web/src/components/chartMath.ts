@@ -1,9 +1,9 @@
-import type { MetricDef, NumericMetricKey } from "../lib/metrics";
+import { getMetricValue, type MetricDef, type NumericMetricKey } from "../lib/metrics";
 import type { AuthorSummary, CommitRow } from "../lib/types";
 
 export const CHART_W = 1240;
 export const CHART_H = 328;
-export const CHART_PAD = { top: 44, right: 56, bottom: 32, left: 58 };
+export const CHART_PAD = { top: 44, right: 64, bottom: 32, left: 90 };
 
 export interface AuthorPin {
   authorId: string;
@@ -38,8 +38,7 @@ export interface ChartGeometry {
 }
 
 export function readCommitMetric(c: CommitRow, key: NumericMetricKey): number | null {
-  const v = c.m[key];
-  return typeof v === "number" && !Number.isNaN(v) ? v : null;
+  return getMetricValue(c.m, key);
 }
 
 function measurePillWidth(text: string): number {

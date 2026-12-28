@@ -41,6 +41,14 @@ func main() {
 		err = runRatchet(args)
 	case "hotspots":
 		err = runHotspots(args)
+	case "probe":
+		err = runProbe(args)
+	case "metric":
+		err = runMetric(args)
+	case "query":
+		err = runQuery(args)
+	case "skill":
+		err = runSkill(args)
 	case "scan":
 		err = runScan(args)
 	case "bench":
@@ -65,13 +73,17 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Print(`CatScoop（铲屎官）— Go / TypeScript·React / Java 多语言 AST 防腐化工作台
+	fmt.Print(`CatScoop（铲屎官）— 面向人机共建与 RSI 的多语言 AST 工程度量工作台
 
 用法:
-  catscoop check    [dir] [--ratchet-file .catscoop.ratchet.json] [--json]
-  catscoop ratchet  [dir] [--init] [--ratchet-file .catscoop.ratchet.json]
+  catscoop check    [dir] [--no-probes] [--ratchet-file .catscoop.ratchet.json] [--json]
+  catscoop ratchet  [dir] [--init] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
   catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java] [--json]
-  catscoop scan     [dir...] [--limit 200] [--force] [--data ~/.catscoop/catscoop.db]
+  catscoop probe    run [dir] [--save] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
+  catscoop metric   push [dir] key=val [key2=val2...] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
+  catscoop query    [dir] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
+  catscoop skill    [--install [dir]]
+  catscoop scan     [dir...] [--limit 200] [--force] [--no-probes] [--data ~/.catscoop/catscoop.db]
   catscoop bench    record|import [dir] [--file bench-history.json] [--bench .] [--data ~/.catscoop/catscoop.db]
   catscoop ci       sync [dir] [--limit 60] [--data ~/.catscoop/catscoop.db]
   catscoop serve    [dir...] [--addr 127.0.0.1:7390] [--limit 200] [--data ~/.catscoop/catscoop.db]
@@ -106,6 +118,7 @@ func parseFlexible(fs *flag.FlagSet, args []string) error {
 func runCheck(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
+	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
 	asJSON := fs.Bool("json", false, "output JSON")
 	_ = parseFlexible(fs, args)
 	dir := "."
@@ -115,6 +128,9 @@ func runCheck(args []string) error {
 
 	scan, err := engine.ScanWorkspace(dir)
 	if err != nil {
+		return err
+	}
+	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes); err != nil {
 		return err
 	}
 	rPath := *ratchetFile
@@ -132,6 +148,8 @@ func runCheck(args []string) error {
 	if *asJSON {
 		b, _ := json.MarshalIndent(map[string]any{
 			"metrics": scan.Metrics,
+			"custom":  scan.CustomMetrics,
+			"probes":  scan.ProbeRuns,
 			"result":  res,
 		}, "", "  ")
 		fmt.Println(string(b))
@@ -140,10 +158,14 @@ func runCheck(args []string) error {
 		if !res.Passed {
 			status = "FAIL"
 		}
-		fmt.Printf("[catscoop] %s (%.1fms) · 文件 %d (%d LOC) · AST红线 %d · 净耦合 %d · 环节点 %d · 重复率 %.1f%% · 债务 %d\n",
+		fmt.Printf("[catscoop] %s (%.1fms) · 文件 %d (%d LOC) · AST红线 %d · 净耦合 %d · 环节点 %d · 重复率 %.1f%% · 债务 %d",
 			status, scan.ElapsedMs, scan.Metrics.BizFiles, scan.Metrics.BizLOC,
 			scan.Metrics.HardFindings, scan.Metrics.NetCouplingEdges, scan.Metrics.CycleNodes,
 			scan.Metrics.DupRate, scan.Metrics.DebtMarkers)
+		if len(scan.CustomMetrics) > 0 {
+			fmt.Printf(" · 自定义指标 %d", len(scan.CustomMetrics))
+		}
+		fmt.Println()
 		for _, v := range res.Violations {
 			fmt.Printf("  FAIL [%s] %s\n", v.Rule, v.Message)
 		}
@@ -164,6 +186,7 @@ func runRatchet(args []string) error {
 	fs := flag.NewFlagSet("ratchet", flag.ExitOnError)
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
 	initMode := fs.Bool("init", false, "initialize ratchet baseline")
+	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
 	_ = parseFlexible(fs, args)
 	dir := "."
 	if fs.NArg() > 0 {
@@ -172,6 +195,9 @@ func runRatchet(args []string) error {
 
 	scan, err := engine.ScanWorkspace(dir)
 	if err != nil {
+		return err
+	}
+	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes); err != nil {
 		return err
 	}
 	rPath := *ratchetFile
@@ -305,6 +331,7 @@ func runScan(args []string) error {
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
 	limit := fs.Int("limit", 200, "max first-parent commits to replay")
 	force := fs.Bool("force", false, "force re-scan even if HEAD unchanged")
+	noProbes := fs.Bool("no-probes", false, "skip executing custom probes on HEAD")
 	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
 	name := fs.String("name", "", "optional repo display name (single repo only)")
 	_ = parseFlexible(fs, args)
@@ -325,9 +352,10 @@ func runScan(args []string) error {
 			n = *name
 		}
 		stats, err := engine.ScanRepoHistory(st, d, engine.ScanOptions{
-			Limit: *limit,
-			Force: *force,
-			Name:  n,
+			Limit:     *limit,
+			Force:     *force,
+			Name:      n,
+			RunProbes: !*noProbes,
 		})
 		if err != nil {
 			return err

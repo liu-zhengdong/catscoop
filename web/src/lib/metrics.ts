@@ -1,35 +1,6 @@
-import type { CommitMetrics } from "./types";
+import type { CommitMetrics, CustomMetricSpec } from "./types";
 
-export type NumericMetricKey =
-  | "complexity"
-  | "surface"
-  | "routes"
-  | "tables"
-  | "branches"
-  | "depEdges"
-  | "bizLoc"
-  | "testLoc"
-  | "totalLoc"
-  | "testCases"
-  | "testRatio"
-  | "wFileLoc"
-  | "bigFiles"
-  | "longFuncs"
-  | "couplingEdges"
-  | "cycleNodes"
-  | "cycleRate"
-  | "hardFindings"
-  | "warnFindings"
-  | "debtMarkers"
-  | "dupLines"
-  | "dupRate"
-  | "bootKB"
-  | "cogTokK"
-  | "mass20"
-  | "churnRate"
-  | "reworkRate"
-  | "adrChanges20"
-  | "ciSec";
+export type NumericMetricKey = string;
 
 export interface MetricDef {
   key: NumericMetricKey;
@@ -344,3 +315,56 @@ export const CONSERVED_FACTOR_KEYS = new Set<NumericMetricKey>(CONSERVED_FACTORS
 export const ALL_METRIC_MAP: Record<string, MetricDef> = Object.fromEntries(
   [...KPI_METRICS, ...COMPLEXITY_FACTORS, ...CONSERVED_FACTORS].map((m) => [m.key, m]),
 );
+
+const CUSTOM_PALETTE = ["var(--blue)", "var(--green)", "var(--purple)", "var(--amber)", "#84684c", "var(--danger)"];
+
+export function getMetricValue(m: CommitMetrics | undefined | null, key: string): number | null {
+  if (!m) return null;
+  const direct = (m as unknown as Record<string, unknown>)[key];
+  if (typeof direct === "number" && !Number.isNaN(direct)) return direct;
+  const custom = m.custom?.[key];
+  if (typeof custom === "number" && !Number.isNaN(custom)) return custom;
+  return null;
+}
+
+function fmtUnitVal(v: number | undefined | null, unit: string, decimals?: number): string {
+  if (v == null || Number.isNaN(v)) return "—";
+  const d = decimals ?? (Math.abs(v) >= 100 || Number.isInteger(v) ? 0 : Math.abs(v) >= 10 ? 1 : 2);
+  const num = v.toFixed(d);
+  if (!unit) return num;
+  if (unit === "%" || unit === "x") return `${num}${unit}`;
+  return `${num} ${unit}`;
+}
+
+export function buildMetricCatalog(customSpecs?: CustomMetricSpec[]): Record<string, MetricDef> {
+  const out: Record<string, MetricDef> = { ...ALL_METRIC_MAP };
+  if (!customSpecs?.length) return out;
+  customSpecs.forEach((cs, idx) => {
+    if (!cs.key) return;
+    const unit = cs.unit || "";
+    const color = cs.color || CUSTOM_PALETTE[idx % CUSTOM_PALETTE.length];
+    const isSparse = !cs.expr;
+    const dir = cs.direction || "lower";
+    out[cs.key] = {
+      key: cs.key,
+      name: cs.name || cs.key,
+      short: cs.short || cs.name || cs.key,
+      desc: cs.desc || (cs.expr ? `公式：${cs.expr}` : "自定义探针/打点指标"),
+      color,
+      higherIsWorse: dir === "lower",
+      higherIsGood: dir === "higher",
+      sparse: isSparse,
+      threshold: cs.threshold,
+      thresholdLabel: cs.thresholdLabel || (cs.threshold !== undefined ? `阈值 ${fmtUnitVal(cs.threshold, unit, cs.decimals)}` : undefined),
+      fmt: (v) => fmtUnitVal(v, unit, cs.decimals),
+      fmtDelta: (d) => `${sign(d)}${fmtUnitVal(d, unit, cs.decimals)}`,
+      sub: (_m, cnt) =>
+        cs.expr
+          ? `派生公式 · ${cs.ratchet ? "已入棘轮" : "自定义指标"}`
+          : cnt && cnt > 0
+            ? `已采集 ${cnt} 个节点${cs.ratchet ? " · 已入棘轮" : ""}`
+            : "运行 catscoop probe run --save 采集",
+    };
+  });
+  return out;
+}

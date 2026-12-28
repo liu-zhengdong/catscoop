@@ -52,6 +52,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/repos/{id}/perf", s.handlePerf)
 	mux.HandleFunc("POST /api/repos/{id}/bench", s.handlePostBench)
 	mux.HandleFunc("POST /api/repos/{id}/ci", s.handlePostCI)
+	mux.HandleFunc("POST /api/repos/{id}/metrics", s.handlePostMetrics)
 	mux.Handle("/", s.staticHandler())
 	return withJSONCORS(mux)
 }
@@ -270,6 +271,29 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Overlay persisted custom probe/pushed metrics by SHA
+	if customMap, err := s.store.ListCustomMetrics(id); err == nil && len(customMap) > 0 {
+		for i := range commits {
+			cm, ok := customMap[commits[i].SHA]
+			if !ok {
+				cm, ok = customMap[commits[i].ShortSHA]
+			}
+			if ok && len(cm) > 0 {
+				if commits[i].Metrics.Custom == nil {
+					commits[i].Metrics.Custom = make(map[string]float64, len(cm))
+				}
+				for k, v := range cm {
+					commits[i].Metrics.Custom[k] = v
+				}
+			}
+		}
+	}
+	// Live-load repo declarative spec (.catscoop.json) without executing probes
+	var specSummary engine.RepoSpecSummary
+	if spec, hasSpec, err := engine.LoadRepoSpec(repo.Path); err == nil && spec != nil {
+		engine.ApplySpecToCommits(commits, spec)
+		specSummary = spec.Summary(hasSpec)
+	}
 	snap, err := s.store.GetSnapshot(id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -293,6 +317,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"commits":    commits,
 		"ciMeasured": ciMeasured,
 		"benchCount": len(benchRecs),
+		"spec":       specSummary,
 	})
 }
 
@@ -347,6 +372,8 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 	}
 	langFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang")))
 	sevFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("severity")))
+	rulePrefix := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("rulePrefix")))
+	pathPrefix := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("pathPrefix")))
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 || limit > 200 {
@@ -379,6 +406,12 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 			if sevFilter != "" && sevFilter != "all" && string(f.Severity) != sevFilter {
 				continue
 			}
+			if rulePrefix != "" && !strings.HasPrefix(strings.ToLower(f.Rule), rulePrefix) {
+				continue
+			}
+			if pathPrefix != "" && !strings.HasPrefix(strings.ToLower(f.File), pathPrefix) {
+				continue
+			}
 			if q != "" && !strings.Contains(strings.ToLower(f.File+" "+f.Rule+" "+f.Detail+" "+f.Symbol), q) {
 				continue
 			}
@@ -392,6 +425,9 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 		filtered := make([]engine.HotspotItem, 0, len(all))
 		for _, h := range all {
 			if !matchLang(h.Lang) {
+				continue
+			}
+			if pathPrefix != "" && !strings.HasPrefix(strings.ToLower(h.Path), pathPrefix) {
 				continue
 			}
 			if q != "" && !strings.Contains(strings.ToLower(h.Path+" "+h.Symbol+" "+h.Metric), q) {
@@ -409,6 +445,9 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 			if !matchLang(m.Lang) {
 				continue
 			}
+			if pathPrefix != "" && !strings.HasPrefix(strings.ToLower(m.Path), pathPrefix) {
+				continue
+			}
 			if q != "" && !strings.Contains(strings.ToLower(m.Path+" "+m.Module), q) {
 				continue
 			}
@@ -424,6 +463,9 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 			if !matchLang(sub.Lang) {
 				continue
 			}
+			if pathPrefix != "" && !strings.HasPrefix(strings.ToLower(sub.Module), pathPrefix) {
+				continue
+			}
 			if q != "" && !strings.Contains(strings.ToLower(sub.Module), q) {
 				continue
 			}
@@ -437,6 +479,9 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 		filtered := make([]graph.DupPair, 0, len(all))
 		for _, d := range all {
 			if !matchLang(d.Lang) {
+				continue
+			}
+			if pathPrefix != "" && !strings.HasPrefix(strings.ToLower(d.FileA), pathPrefix) && !strings.HasPrefix(strings.ToLower(d.FileB), pathPrefix) {
 				continue
 			}
 			if q != "" && !strings.Contains(strings.ToLower(d.FileA+" "+d.FileB), q) {
@@ -526,6 +571,37 @@ func (s *Server) handlePostCI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"imported": len(body.Records)})
+}
+
+func (s *Server) handlePostMetrics(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	repo, err := s.store.GetRepo(id)
+	if err != nil || repo == nil {
+		writeErr(w, http.StatusNotFound, "repo not found")
+		return
+	}
+	var body struct {
+		SHA     string             `json:"sha"`
+		TS      int64              `json:"ts"`
+		Metrics map[string]float64 `json:"metrics"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Metrics) == 0 {
+		writeErr(w, http.StatusBadRequest, "expected JSON {\"sha\": \"...\", \"metrics\": {\"key\": 1.23}}")
+		return
+	}
+	sha := strings.TrimSpace(body.SHA)
+	if sha == "" {
+		sha = repo.HeadSHA
+	}
+	if sha == "" {
+		writeErr(w, http.StatusBadRequest, "missing sha and repo has no headSha")
+		return
+	}
+	if err := s.store.UpsertCustomMetrics(id, sha, body.TS, body.Metrics); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sha": sha, "saved": len(body.Metrics)})
 }
 
 func slicePage[T any](items []T, offset, limit int) []T {

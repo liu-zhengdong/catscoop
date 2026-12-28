@@ -10,9 +10,9 @@ interface HotspotsPanelProps {
   refreshKey: number;
 }
 
-type TabKey = "findings" | "hotspots" | "subsystems" | "monoliths" | "duplicates";
+export type HotspotTabKey = "findings" | "hotspots" | "subsystems" | "monoliths" | "duplicates";
 
-function renderHotspotRows(tab: TabKey, items: unknown[]) {
+export function renderHotspotRows(tab: HotspotTabKey, items: unknown[]) {
   const sevBadge = (s: FindingItem["severity"]) =>
     s === "hard" ? <span className="badge badge-red">严重</span> : s === "warn" ? <span className="badge badge-amber">警告</span> : <span className="badge badge-neutral">提示</span>;
 
@@ -78,7 +78,7 @@ function renderHotspotRows(tab: TabKey, items: unknown[]) {
 }
 
 export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPanelProps) {
-  const [tab, setTab] = useState<TabKey>("findings");
+  const [tab, setTab] = useState<HotspotTabKey>("findings");
   const [lang, setLang] = useState("all");
   const [severity, setSeverity] = useState("all");
   const [query, setQuery] = useState("");

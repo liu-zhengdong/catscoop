@@ -8,6 +8,8 @@ import {
   CONSERVED_FACTOR_KEYS,
   fmtDate,
   fmtSignedK,
+  getMetricValue,
+  type MetricDef,
   type NumericMetricKey,
 } from "../lib/metrics";
 import type { AuthorSummary, CommitRow } from "../lib/types";
@@ -30,6 +32,10 @@ interface TrendChartProps {
   authorFilter: string | null;
   onSelectMetric: (k: NumericMetricKey) => void;
   onClearCompare: () => void;
+  catalog?: Record<string, MetricDef>;
+  customFactors?: MetricDef[];
+  titleOverride?: string;
+  subtitleOverride?: string;
 }
 
 function AuthorPinsLayer({
@@ -91,6 +97,10 @@ export function TrendChart({
   authorFilter,
   onSelectMetric,
   onClearCompare,
+  catalog,
+  customFactors,
+  titleOverride,
+  subtitleOverride,
 }: TrendChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(-1);
@@ -105,8 +115,9 @@ export function TrendChart({
     return m;
   }, [authors]);
 
-  const m1 = ALL_METRIC_MAP[activeMetric] || COMPLEXITY_FACTORS[0];
-  const m2 = compareMetric ? ALL_METRIC_MAP[compareMetric] : null;
+  const map = catalog || ALL_METRIC_MAP;
+  const m1 = map[activeMetric] || COMPLEXITY_FACTORS[0];
+  const m2 = compareMetric ? map[compareMetric] || null : null;
   const effSelected = selectedIdx >= 0 && selectedIdx < commits.length ? selectedIdx : commits.length - 1;
   const latest = commits[commits.length - 1];
 
@@ -139,19 +150,22 @@ export function TrendChart({
 
   const plotH = CHART_H - CHART_PAD.top - CHART_PAD.bottom;
   const hoveredCommit = hoverIdx !== null ? commits[hoverIdx] : null;
-  const factorList = COMPLEXITY_FACTOR_KEYS.has(activeMetric)
-    ? COMPLEXITY_FACTORS
-    : CONSERVED_FACTOR_KEYS.has(activeMetric)
-      ? CONSERVED_FACTORS
-      : null;
+  const factorList =
+    customFactors && customFactors.length > 1
+      ? customFactors
+      : COMPLEXITY_FACTOR_KEYS.has(activeMetric)
+        ? COMPLEXITY_FACTORS
+        : CONSERVED_FACTOR_KEYS.has(activeMetric)
+          ? CONSERVED_FACTORS
+          : null;
 
   return (
     <div className="card chart-card">
       <div className="chart-toolbar">
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
-          <span className="chart-title">{m2 ? `${m1.name} vs ${m2.name}` : m1.name}</span>
+          <span className="chart-title">{titleOverride ? `${titleOverride} · ${m1.name}` : m2 ? `${m1.name} vs ${m2.name}` : m1.name}</span>
           <span className="chart-subtitle">
-            {m1.desc}
+            {subtitleOverride || m1.desc}
             {m1.sparse ? ` · 实测 ${geom.validCount} 次` : ""}
           </span>
         </div>
@@ -176,12 +190,17 @@ export function TrendChart({
 
       {factorList && (
         <div className="factor-bar">
-          {factorList.map((fm) => (
-            <button key={fm.key} className={`factor-btn ${activeMetric === fm.key ? "is-active" : ""}`} onClick={() => onSelectMetric(fm.key)}>
-              <span>{fm.short}</span>
-              <span className="mono">{fm.fmt(latest.m[fm.key] as number | undefined)}</span>
-            </button>
-          ))}
+          {factorList.map((fm) => {
+            const val = fm.sparse
+              ? [...commits].reverse().map((c) => getMetricValue(c.m, fm.key)).find((v) => v !== null)
+              : getMetricValue(latest.m, fm.key);
+            return (
+              <button key={fm.key} className={`factor-btn ${activeMetric === fm.key ? "is-active" : ""}`} onClick={() => onSelectMetric(fm.key)}>
+                <span>{fm.short}</span>
+                <span className="mono">{fm.fmt(val)}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 
