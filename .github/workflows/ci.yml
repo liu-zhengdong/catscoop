@@ -46,3 +46,22 @@ jobs:
             BASE_ARG="--base origin/${{ github.base_ref }}"
           fi
           ./bin/catscoop check --ci --format github --summary-file "$GITHUB_STEP_SUMMARY" $BASE_ARG
+
+  test-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Dogfood reusable GitHub Composite Action
+        uses: ./
+        with:
+          dir: .
+          format: github
+          base: ${{ github.base_ref != '' && format('origin/{0}', github.base_ref) || '' }}

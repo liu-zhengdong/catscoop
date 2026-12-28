@@ -363,23 +363,21 @@ func PushCheckReport(serverURL, token, repoName string, rep CheckReport, ciDurat
 }
 
 func headCommitForPush(absDir string) (string, int64) {
+	cmd := exec.Command("git", "-C", absDir, "show", "-s", "--format=%H %ct", "HEAD")
+	if out, err := cmd.Output(); err == nil {
+		parts := strings.Fields(strings.TrimSpace(string(out)))
+		if len(parts) > 0 {
+			ts := time.Now().Unix()
+			if len(parts) >= 2 {
+				if v, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
+					ts = v
+				}
+			}
+			return parts[0], ts
+		}
+	}
 	if sha := strings.TrimSpace(os.Getenv("GITHUB_SHA")); sha != "" {
 		return sha, time.Now().Unix()
 	}
-	cmd := exec.Command("git", "-C", absDir, "show", "-s", "--format=%H %ct", "HEAD")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", time.Now().Unix()
-	}
-	parts := strings.Fields(strings.TrimSpace(string(out)))
-	if len(parts) == 0 {
-		return "", time.Now().Unix()
-	}
-	ts := time.Now().Unix()
-	if len(parts) >= 2 {
-		if v, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
-			ts = v
-		}
-	}
-	return parts[0], ts
+	return "", time.Now().Unix()
 }

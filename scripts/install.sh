@@ -10,8 +10,10 @@ VERSION="${CATSCOOP_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+EXT=""
 case "$OS" in
   darwin|linux) ;;
+  mingw*|msys*|cygwin*) OS="windows"; EXT=".exe" ;;
   *) echo "[catscoop] unsupported OS: $OS" >&2; exit 1 ;;
 esac
 
@@ -22,7 +24,7 @@ case "$ARCH" in
   *) echo "[catscoop] unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
-ASSET="catscoop-${OS}-${ARCH}"
+ASSET="catscoop-${OS}-${ARCH}${EXT}"
 if [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
@@ -52,6 +54,6 @@ fi
 
 mkdir -p "$INSTALL_DIR"
 chmod +x "${TMP_DIR}/${ASSET}"
-mv "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/catscoop"
-echo "[catscoop] installed to ${INSTALL_DIR}/catscoop"
-"${INSTALL_DIR}/catscoop" --version || true
+mv "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/catscoop${EXT}"
+echo "[catscoop] installed to ${INSTALL_DIR}/catscoop${EXT}"
+"${INSTALL_DIR}/catscoop${EXT}" --version || true

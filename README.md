@@ -95,15 +95,25 @@ catscoop check --ci --base origin/main --format github \
   --push "$CATSCOOP_URL"
 ```
 
-在 GitHub Actions 中可直接复用仓库自带的 Composite Action：
+在 GitHub Actions 中可直接复用仓库自带的 Composite Action（也兼容 GitLab CI / Jenkins）：
 
 ```yaml
-- uses: liu-zhengdong/catscoop@main
+# .github/workflows/catscoop.yml
+- uses: liu-zhengdong/catscoop@v0.2.0
   with:
     base: origin/${{ github.base_ref }}
     format: github
-    push-url: ${{ vars.CATSCOOP_URL }}      # 可选：回传团队自托管看板
+    push-url: ${{ vars.CATSCOOP_URL }}        # 可选：回传团队自托管看板
     push-token: ${{ secrets.CATSCOOP_TOKEN }} # 可选：与 serve --token 配套
+```
+
+```yaml
+# .gitlab-ci.yml（任意 Linux 流水线通用）
+catscoop_check:
+  stage: test
+  script:
+    - curl -fsSL https://raw.githubusercontent.com/liu-zhengdong/catscoop/main/scripts/install.sh | sh
+    - ~/.local/bin/catscoop check --ci --base "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-main}" --format markdown
 ```
 
 ### 2. 启动多仓自托管工作台（团队内网 / 单机）
