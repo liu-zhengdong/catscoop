@@ -6,7 +6,7 @@ LDFLAGS := -s -w
 build-web:
 	cd web && pnpm install --frozen-lockfile || pnpm install
 	cd web && pnpm build
-	rm -rf internal/server/webdist
+	rm -rf internal/server/webdist/assets internal/server/webdist/index.html
 	mkdir -p internal/server/webdist
 	cp -R web/dist/. internal/server/webdist/
 
@@ -28,4 +28,4 @@ test-cross:
 	rm -f /tmp/catscoop-linux-amd64 /tmp/catscoop-windows-amd64.exe
 
 clean:
-	rm -rf bin internal/server/webdist
+	rm -rf bin internal/server/webdist/assets internal/server/webdist/index.html
