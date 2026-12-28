@@ -59,6 +59,8 @@ func main() {
 		err = runBench(args)
 	case "ci":
 		err = runCI(args)
+	case "export":
+		err = runExport(args)
 	case "serve":
 		err = runServe(args)
 	case "version", "-v", "--version":
@@ -92,6 +94,7 @@ func printUsage() {
   catscoop scan     [dir...] [--limit 200] [--force] [--no-probes] [--data ~/.catscoop/catscoop.db]
   catscoop bench    record|import [dir] [--file bench-history.json] [--bench .] [--data ~/.catscoop/catscoop.db]
   catscoop ci       sync [dir] [--limit 60] [--data ~/.catscoop/catscoop.db]
+  catscoop export   [dir...] --out dist/health [--limit 200] [--bench-file path] [--ci-cache path] [--ci-sync]
   catscoop serve    [dir...] [--addr 127.0.0.1:7390] [--token ...] [--limit 200] [--data ~/.catscoop/catscoop.db]
 `)
 }

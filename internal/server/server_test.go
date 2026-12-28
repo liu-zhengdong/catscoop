@@ -326,3 +326,52 @@ func TestIngestPushAndBearerAuth(t *testing.T) {
 		t.Fatalf("expected pushed metric & CI overlay, got custom=%+v ciMeasured=%d ciSec=%v", latest.Custom, ov.CIMeasured, latest.CISec)
 	}
 }
+
+func TestExportStaticSiteSlicedOutput(t *testing.T) {
+	t.Parallel()
+	// Skip only when running in pure-CLI checkout without built webdist/index.html
+	if _, err := os.Stat("webdist/index.html"); err != nil {
+		t.Skip("webdist/index.html not built")
+	}
+	repoDir := initTempGitRepo(t)
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	stats, err := engine.ScanRepoHistory(st, repoDir, engine.ScanOptions{Name: "demo-repo", Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(t.TempDir(), "health")
+	exp, err := server.ExportStaticSite(st, outDir, "test", []string{stats.RepoID})
+	if err != nil {
+		t.Fatalf("ExportStaticSite failed: %v", err)
+	}
+	if len(exp.Repos) != 1 || exp.Repos[0].CommitCount != 2 {
+		t.Fatalf("unexpected export stats: %+v", exp)
+	}
+	// Verify sliced JSON structure & static flag injection + path redaction
+	idxBytes, err := os.ReadFile(filepath.Join(outDir, "index.html"))
+	if err != nil || !strings.Contains(string(idxBytes), "__CATSCOOP_STATIC__=true") {
+		t.Fatalf("index.html missing static flag injection")
+	}
+	reposBytes, err := os.ReadFile(filepath.Join(outDir, "data", "repos.json"))
+	if err != nil || strings.Contains(string(reposBytes), repoDir) {
+		t.Fatalf("repos.json should exist and redact local absolute path: %s", string(reposBytes))
+	}
+	for _, rel := range []string{
+		"data/meta.json",
+		filepath.Join("data", stats.RepoID, "overview-180.json"),
+		filepath.Join("data", stats.RepoID, "topology.json"),
+		filepath.Join("data", stats.RepoID, "evo.json"),
+		filepath.Join("data", stats.RepoID, "perf.json"),
+		filepath.Join("data", stats.RepoID, "hotspots", "findings.json"),
+	} {
+		if _, err := os.Stat(filepath.Join(outDir, rel)); err != nil {
+			t.Fatalf("missing exported slice %s: %v", rel, err)
+		}
+	}
+}

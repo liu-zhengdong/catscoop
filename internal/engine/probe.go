@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -129,9 +131,65 @@ func execSingleProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string, e
 		return execGlobSizeProbe(rootDir, p)
 	case "file_count":
 		return execFileCountProbe(rootDir, p)
+	case "web_entry_gzip":
+		return execWebEntryGzipProbe(rootDir, p)
 	default:
 		return execCmdProbe(rootDir, p)
 	}
+}
+
+var htmlEntryAssetRe = regexp.MustCompile(`(?:src|href)=["'](\.?/assets/[^"']+)["']`)
+
+// execWebEntryGzipProbe parses index.html entry JS/CSS assets and computes exact gzipped KB
+// (ignoring lazy chunks), cross-platform in pure Go.
+func execWebEntryGzipProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string, error) {
+	htmlRel := "web/dist/index.html"
+	if len(p.Paths) > 0 && strings.TrimSpace(p.Paths[0]) != "" {
+		htmlRel = strings.TrimSpace(p.Paths[0])
+	}
+	htmlPath := filepath.Join(rootDir, filepath.FromSlash(htmlRel))
+	rawHTML, err := os.ReadFile(htmlPath)
+	if err != nil {
+		if os.IsNotExist(err) && !p.MissingOK {
+			return nil, true, "index.html not built yet", nil
+		}
+		return nil, false, "", err
+	}
+	distDir := filepath.Dir(htmlPath)
+	matches := htmlEntryAssetRe.FindAllStringSubmatch(string(rawHTML), -1)
+	seen := map[string]bool{}
+	var jsGz, cssGz int
+	for _, m := range matches {
+		assetRel := strings.TrimLeft(m[1], "./")
+		if seen[assetRel] {
+			continue
+		}
+		seen[assetRel] = true
+		raw, err := os.ReadFile(filepath.Join(distDir, filepath.FromSlash(assetRel)))
+		if err != nil {
+			return nil, false, "", fmt.Errorf("missing entry asset %s: %w", assetRel, err)
+		}
+		var gzBuf bytes.Buffer
+		zw := gzip.NewWriter(&gzBuf)
+		_, _ = zw.Write(raw)
+		_ = zw.Close()
+		switch {
+		case strings.HasSuffix(assetRel, ".js"):
+			jsGz += gzBuf.Len()
+		case strings.HasSuffix(assetRel, ".css"):
+			cssGz += gzBuf.Len()
+		}
+	}
+	metrics := map[string]float64{}
+	jsKey := strings.TrimSpace(p.Metric)
+	if jsKey == "" {
+		jsKey = "entryJsGzipKB"
+	}
+	metrics[jsKey] = math.Round(float64(jsGz)/1024.0*10) / 10
+	if cssKey := strings.TrimSpace(p.CSSMetric); cssKey != "" {
+		metrics[cssKey] = math.Round(float64(cssGz)/1024.0*10) / 10
+	}
+	return &ProbeOutput{Metrics: metrics}, false, "", nil
 }
 
 func execGlobSizeProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string, error) {

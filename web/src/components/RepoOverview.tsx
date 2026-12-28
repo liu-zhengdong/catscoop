@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { FolderGit2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { IS_STATIC_MODE } from "../lib/api";
 import { fmtDate, fmtInt, fmtK, langColor, langDisplay } from "../lib/metrics";
 import type { RepoRecord } from "../lib/types";
 
@@ -39,6 +40,102 @@ function MiniSparkline({ points, warn }: { points?: number[]; warn: boolean }) {
         points={coords.join(" ")}
       />
     </svg>
+  );
+}
+
+function RepoCard({
+  repo,
+  scanning,
+  onSelect,
+  onRescan,
+  onDelete,
+}: {
+  repo: RepoRecord;
+  scanning: boolean;
+  onSelect: () => void;
+  onRescan: () => void;
+  onDelete: () => void;
+}) {
+  const m = repo.latest;
+  const warn = Boolean(m && (m.complexity >= 1.5 || m.hardFindings > 0));
+  return (
+    <div
+      className="repo-card"
+      onClick={onSelect}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+    >
+      <div className="repo-card-head">
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="repo-card-title">{repo.name}</span>
+            {(repo.langs || []).map((l) => (
+              <span key={l} className="badge" style={{ background: "var(--seg-bg)", color: langColor(l) }}>
+                {langDisplay(l)}
+              </span>
+            ))}
+          </div>
+          <div className="repo-card-path mono" title={repo.path}>
+            {repo.path}
+          </div>
+        </div>
+        <MiniSparkline points={repo.sparkline} warn={warn} />
+      </div>
+
+      <div className="repo-card-metrics">
+        <div>
+          <div className="repo-stat-k">复杂度</div>
+          <div className="repo-stat-v mono">{m ? `${m.complexity.toFixed(2)}x` : "—"}</div>
+        </div>
+        <div>
+          <div className="repo-stat-k">AST 红线</div>
+          <div className="repo-stat-v mono" style={{ color: m && m.hardFindings > 0 ? "var(--danger)" : "var(--green)" }}>
+            {m ? m.hardFindings : "—"}
+          </div>
+        </div>
+        <div>
+          <div className="repo-stat-k">净耦合 / 环</div>
+          <div className="repo-stat-v mono">{m ? `${m.couplingEdges} / ${m.cycleNodes}` : "—"}</div>
+        </div>
+        <div>
+          <div className="repo-stat-k">返工 / 重复</div>
+          <div className="repo-stat-v mono">{m ? `${m.churnRate.toFixed(0)}% / ${m.dupRate.toFixed(1)}%` : "—"}</div>
+        </div>
+      </div>
+
+      <div className="repo-card-foot">
+        <span className="mono">
+          {repo.defaultBranch}@{repo.headSha.slice(0, 7)} · {repo.commitCount} commits · {fmtDate(repo.updatedAt, true)}
+        </span>
+        {!IS_STATIC_MODE && (
+          <div style={{ display: "inline-flex", gap: 4 }} onClick={(e) => e.stopPropagation()}>
+            <button
+              className="icon-btn"
+              title="增量重扫"
+              aria-label={`增量重扫 ${repo.name}`}
+              disabled={scanning}
+              onClick={onRescan}
+            >
+              <RefreshCw size={14} className={scanning ? "spin" : ""} />
+            </button>
+            <button
+              className="icon-btn"
+              title="从工作台移除（不删源码）"
+              aria-label={`移除 ${repo.name}`}
+              onClick={onDelete}
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -120,10 +217,12 @@ export function RepoOverview({
             </button>
           ))}
         </div>
-        <button className="pill-btn is-primary" onClick={onOpenAdd}>
-          <Plus size={14} />
-          添加本地仓库
-        </button>
+        {!IS_STATIC_MODE && (
+          <button className="pill-btn is-primary" onClick={onOpenAdd}>
+            <Plus size={14} />
+            添加本地仓库
+          </button>
+        )}
       </div>
 
       {/* Homogeneous Repo Cards */}
@@ -141,101 +240,16 @@ export function RepoOverview({
         </div>
       ) : (
         <div className="repo-grid">
-          {filtered.map((repo) => {
-            const m = repo.latest;
-            const warn = Boolean(m && (m.complexity >= 1.5 || m.hardFindings > 0));
-            return (
-              <div
-                key={repo.id}
-                className="repo-card"
-                onClick={() => onSelectRepo(repo.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelectRepo(repo.id);
-                  }
-                }}
-              >
-                <div className="repo-card-head">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <span className="repo-card-title">{repo.name}</span>
-                      {(repo.langs || []).map((l) => (
-                        <span
-                          key={l}
-                          className="badge"
-                          style={{ background: "var(--seg-bg)", color: langColor(l) }}
-                        >
-                          {langDisplay(l)}
-                        </span>
-                      ))}
-                    </div>
-                    <div className="repo-card-path mono" title={repo.path}>
-                      {repo.path}
-                    </div>
-                  </div>
-                  <MiniSparkline points={repo.sparkline} warn={warn} />
-                </div>
-
-                <div className="repo-card-metrics">
-                  <div>
-                    <div className="repo-stat-k">复杂度</div>
-                    <div className="repo-stat-v mono">
-                      {m ? `${m.complexity.toFixed(2)}x` : "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="repo-stat-k">AST 红线</div>
-                    <div
-                      className="repo-stat-v mono"
-                      style={{ color: m && m.hardFindings > 0 ? "var(--danger)" : "var(--green)" }}
-                    >
-                      {m ? m.hardFindings : "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="repo-stat-k">净耦合 / 环</div>
-                    <div className="repo-stat-v mono">
-                      {m ? `${m.couplingEdges} / ${m.cycleNodes}` : "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="repo-stat-k">返工 / 重复</div>
-                    <div className="repo-stat-v mono">
-                      {m ? `${m.churnRate.toFixed(0)}% / ${m.dupRate.toFixed(1)}%` : "—"}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="repo-card-foot">
-                  <span className="mono">
-                    {repo.defaultBranch}@{repo.headSha.slice(0, 7)} · {repo.commitCount} commits · {fmtDate(repo.updatedAt, true)}
-                  </span>
-                  <div style={{ display: "inline-flex", gap: 4 }} onClick={(e) => e.stopPropagation()}>
-                    <button
-                      className="icon-btn"
-                      title="增量重扫"
-                      aria-label={`增量重扫 ${repo.name}`}
-                      disabled={scanningId === repo.id}
-                      onClick={() => onRescanRepo(repo.id)}
-                    >
-                      <RefreshCw size={14} className={scanningId === repo.id ? "spin" : ""} />
-                    </button>
-                    <button
-                      className="icon-btn"
-                      title="从工作台移除（不删源码）"
-                      aria-label={`移除 ${repo.name}`}
-                      onClick={() => onDeleteRepo(repo.id, repo.name)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+          {filtered.map((repo) => (
+            <RepoCard
+              key={repo.id}
+              repo={repo}
+              scanning={scanningId === repo.id}
+              onSelect={() => onSelectRepo(repo.id)}
+              onRescan={() => onRescanRepo(repo.id)}
+              onDelete={() => onDeleteRepo(repo.id, repo.name)}
+            />
+          ))}
         </div>
       )}
     </div>

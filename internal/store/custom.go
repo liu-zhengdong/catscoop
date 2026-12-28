@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // UpsertCustomMetrics stores custom probe or external pushed metrics for a repo commit SHA.
 func (s *Store) UpsertCustomMetrics(repoID, sha string, ts int64, values map[string]float64) error {
@@ -57,6 +60,26 @@ func (s *Store) ListCustomMetrics(repoID string) (map[string]map[string]float64,
 		if len(sha) >= 7 {
 			add(sha[:7], k, v)
 		}
+	}
+	return out, rows.Err()
+}
+
+// ListInnerTopologies fetches all inner module topologies for a repo in a single query.
+func (s *Store) ListInnerTopologies(repoID string) (map[string]json.RawMessage, error) {
+	rows, err := s.db.Query(`SELECT module_id, inner_json FROM repo_inner_topology WHERE repo_id=?`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]json.RawMessage{}
+	for rows.Next() {
+		var mod string
+		var raw []byte
+		if err := rows.Scan(&mod, &raw); err != nil {
+			return nil, err
+		}
+		cp := append([]byte(nil), raw...)
+		out[mod] = json.RawMessage(cp)
 	}
 	return out, rows.Err()
 }

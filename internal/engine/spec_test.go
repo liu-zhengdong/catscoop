@@ -240,3 +240,82 @@ func TestFormatCheckReportMarkdownAndGitHub(t *testing.T) {
 		t.Fatalf("unexpected github annotations:\n%s", gh)
 	}
 }
+
+func TestWebEntryGzipProbeAndExtendedRatchets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	distDir := filepath.Join(dir, "web", "dist", "assets")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	html := `<!doctype html><html><head><script type="module" src="./assets/index.js"></script><link rel="stylesheet" href="./assets/index.css"></head></html>`
+	if err := os.WriteFile(filepath.Join(dir, "web", "dist", "index.html"), []byte(html), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "index.js"), []byte(strings.Repeat("console.log(1);", 400)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "index.css"), []byte(strings.Repeat("body{color:red}", 200)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Lazy chunk must be ignored by web_entry_gzip
+	if err := os.WriteFile(filepath.Join(distDir, "mermaid-lazy.js"), make([]byte, 500000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := &RepoSpec{
+		Probes: []ProbeSpec{
+			{ID: "entry", Kind: "web_entry_gzip", Paths: []string{"web/dist/index.html"}, Metric: "entryJsGzipKB", CSSMetric: "entryCssGzipKB", Stage: "both", RunOn: "both"},
+		},
+	}
+	normalizeSpec(spec)
+	pr, err := RunProbes(dir, spec, "check", "ci")
+	if err != nil {
+		t.Fatalf("web_entry_gzip error: %v", err)
+	}
+	if pr.Metrics["entryJsGzipKB"] <= 0 || pr.Metrics["entryJsGzipKB"] > 10 || pr.Metrics["entryCssGzipKB"] <= 0 {
+		t.Fatalf("unexpected entry gzip metrics (lazy chunk should be ignored): %+v", pr.Metrics)
+	}
+
+	// Extended ratchets: byte size, React state hooks, Go serial tests
+	serialCap := 1
+	r := Ratchet{
+		Limits: RatchetLimits{
+			NewFileMaxLOC: 800, NewFuncMaxLOC: 200,
+			NewFileMaxKB: 32, FileKBBuffer: 2,
+			NewComponentMaxStates: 25, StateBuffer: 3,
+			MaxGoSerialTests: &serialCap,
+		},
+		Files: map[string]int{}, Funcs: map[string]int{},
+		FileBytesKB: map[string]float64{"internal/big.go": 34.0},
+		WebStates:   map[string]int{"web/src/Heavy.tsx": 27},
+	}
+	scan := &WorkspaceScan{
+		Files: map[string]*lang.FileIR{
+			"internal/big.go":   {Path: "internal/big.go", Lang: "go", LOC: 400, Bytes: 38 * 1024},
+			"web/src/Heavy.tsx": {Path: "web/src/Heavy.tsx", Lang: "tsx", LOC: 200, HookStates: 20, HookRefs: 12},
+		},
+		Findings: []lang.Finding{
+			{Rule: "go/serial-test", Severity: lang.SeverityInfo, Lang: "go", File: "a_test.go", Line: 5},
+			{Rule: "go/serial-test", Severity: lang.SeverityInfo, Lang: "go", File: "b_test.go", Line: 8},
+		},
+	}
+	res := EvaluateRatchet(scan, &r)
+	if res.Passed || len(res.Violations) != 3 {
+		t.Fatalf("expected 3 extended ratchet violations, got %+v", res)
+	}
+
+	// Slim all 3 -> must pass & tighten
+	scan.Files["internal/big.go"].Bytes = 28 * 1024
+	scan.Files["web/src/Heavy.tsx"].HookStates = 10
+	scan.Files["web/src/Heavy.tsx"].HookRefs = 5
+	scan.Findings = nil
+	res = EvaluateRatchet(scan, &r)
+	if !res.Passed || len(res.Improvements) != 3 {
+		t.Fatalf("expected pass + 3 improvements, got %+v", res)
+	}
+	tight, cnt := TightenRatchet(scan, &r)
+	if cnt != 3 || len(tight.FileBytesKB) != 0 || len(tight.WebStates) != 0 || *tight.Limits.MaxGoSerialTests != 0 {
+		t.Fatalf("unexpected tightened extended ratchet: cnt=%d tight=%+v", cnt, tight)
+	}
+}

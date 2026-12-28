@@ -256,46 +256,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if commits == nil {
 		commits = []store.CommitRow{}
 	}
-	// Overlay persisted CI measurements onto commits by SHA
-	ciMeasured := 0
-	if ciMap, err := s.store.ListCIRecords(id); err == nil && len(ciMap) > 0 {
-		for i := range commits {
-			rec, ok := ciMap[commits[i].SHA]
-			if !ok {
-				rec, ok = ciMap[commits[i].ShortSHA]
-			}
-			if ok {
-				dur := rec.DurationSec
-				commits[i].Metrics.CISec = &dur
-				commits[i].Metrics.CIConclusion = rec.Conclusion
-				commits[i].Metrics.CIRunID = rec.RunID
-				ciMeasured++
-			}
-		}
-	}
-	// Overlay persisted custom probe/pushed metrics by SHA
-	if customMap, err := s.store.ListCustomMetrics(id); err == nil && len(customMap) > 0 {
-		for i := range commits {
-			cm, ok := customMap[commits[i].SHA]
-			if !ok {
-				cm, ok = customMap[commits[i].ShortSHA]
-			}
-			if ok && len(cm) > 0 {
-				if commits[i].Metrics.Custom == nil {
-					commits[i].Metrics.Custom = make(map[string]float64, len(cm))
-				}
-				for k, v := range cm {
-					commits[i].Metrics.Custom[k] = v
-				}
-			}
-		}
-	}
-	// Live-load repo declarative spec (.catscoop.json) without executing probes
-	var specSummary engine.RepoSpecSummary
-	if spec, hasSpec, err := engine.LoadRepoSpec(repo.Path); err == nil && spec != nil {
-		engine.ApplySpecToCommits(commits, spec)
-		specSummary = spec.Summary(hasSpec)
-	}
+	ciMeasured, specSummary := overlayCommitMeta(s.store, *repo, commits)
 	snap, err := s.store.GetSnapshot(id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

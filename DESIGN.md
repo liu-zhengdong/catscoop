@@ -33,6 +33,7 @@ catscoop skill      [--install [dir]]
 catscoop scan   [dir...] [--limit 200]
 catscoop bench  record|import [dir] [--file bench-history.json]
 catscoop ci     sync [dir] [--limit 60]
+catscoop export [dir...] --out dist/health [--bench-file path] [--ci-cache path] [--ci-sync]
 catscoop serve  [dir...] [--addr 127.0.0.1:7390] [--data ~/.catscoop/catscoop.db]
 ```
 

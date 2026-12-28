@@ -347,3 +347,84 @@ func SyncGitHubCI(st *store.Store, repoPath string, limit int) (int, error) {
 	}
 	return len(recs), nil
 }
+
+// ImportCICacheFile imports a cached CI timings JSON (compatible with Clowder's ci-cache.json).
+func ImportCICacheFile(st *store.Store, repoPath, jsonPath string) (int, error) {
+	abs, err := filepath.Abs(repoPath)
+	if err != nil {
+		return 0, err
+	}
+	repo, err := st.GetRepoByPath(abs)
+	if err != nil || repo == nil {
+		return 0, fmt.Errorf("仓库尚未扫描入库，请先运行 `catscoop scan %s`", abs)
+	}
+	raw, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return 0, err
+	}
+	type ciEntry struct {
+		SHA         string  `json:"sha"`
+		RunID       int64   `json:"runId"`
+		Conclusion  string  `json:"conclusion"`
+		DurationSec float64 `json:"durationSec"`
+		TotalSec    float64 `json:"totalSec"`
+		TS          int64   `json:"ts"`
+	}
+	toRec := func(sha string, e ciEntry) (store.CIRecord, bool) {
+		if sha == "" {
+			sha = e.SHA
+		}
+		dur := e.DurationSec
+		if dur <= 0 {
+			dur = e.TotalSec
+		}
+		if sha == "" || dur <= 0 {
+			return store.CIRecord{}, false
+		}
+		return store.CIRecord{
+			RepoID: repo.ID, SHA: sha, RunID: e.RunID,
+			Conclusion: e.Conclusion, DurationSec: dur, TS: e.TS,
+		}, true
+	}
+
+	var recs []store.CIRecord
+	var arr []ciEntry
+	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
+		for _, e := range arr {
+			if r, ok := toRec(e.SHA, e); ok {
+				recs = append(recs, r)
+			}
+		}
+	} else {
+		var wrapped struct {
+			Runs    map[string]ciEntry `json:"runs"`
+			Commits map[string]ciEntry `json:"commits"`
+		}
+		if json.Unmarshal(raw, &wrapped) == nil && (len(wrapped.Runs) > 0 || len(wrapped.Commits) > 0) {
+			for sha, e := range wrapped.Runs {
+				if r, ok := toRec(sha, e); ok {
+					recs = append(recs, r)
+				}
+			}
+			for sha, e := range wrapped.Commits {
+				if r, ok := toRec(sha, e); ok {
+					recs = append(recs, r)
+				}
+			}
+		} else {
+			var flat map[string]ciEntry
+			if err := json.Unmarshal(raw, &flat); err != nil {
+				return 0, fmt.Errorf("无法解析 CI 缓存 JSON：%w", err)
+			}
+			for sha, e := range flat {
+				if r, ok := toRec(sha, e); ok {
+					recs = append(recs, r)
+				}
+			}
+		}
+	}
+	if err := st.UpsertCIRecords(repo.ID, recs); err != nil {
+		return 0, err
+	}
+	return len(recs), nil
+}

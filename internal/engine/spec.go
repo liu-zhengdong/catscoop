@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/liu-zhengdong/catscoop/internal/graph"
 )
 
 const (
@@ -17,10 +19,11 @@ const (
 // RepoSpec is the optional repo-native co-building configuration (.catscoop.json).
 // Agents and teams edit it to compose derived metrics, external probes, and custom views.
 type RepoSpec struct {
-	Version int          `json:"version"`
-	Metrics []MetricSpec `json:"metrics,omitempty"`
-	Probes  []ProbeSpec  `json:"probes,omitempty"`
-	Views   []ViewSpec   `json:"views,omitempty"`
+	Version  int                   `json:"version"`
+	Topology *graph.TopologyConfig `json:"topology,omitempty"`
+	Metrics  []MetricSpec          `json:"metrics,omitempty"`
+	Probes   []ProbeSpec           `json:"probes,omitempty"`
+	Views    []ViewSpec            `json:"views,omitempty"`
 }
 
 // MetricSpec defines metadata and optional derived arithmetic formula for a custom metric.
@@ -45,11 +48,12 @@ type MetricSpec struct {
 type ProbeSpec struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name,omitempty"`
-	Kind       string   `json:"kind,omitempty"`       // cmd (default) | glob_size | file_count
+	Kind       string   `json:"kind,omitempty"`       // cmd (default) | glob_size | file_count | web_entry_gzip
 	Cmd        string   `json:"cmd,omitempty"`        // Unix/default command when kind == cmd
 	CmdWin     string   `json:"cmdWin,omitempty"`     // Optional Windows command override
-	Metric     string   `json:"metric,omitempty"`     // Output metric key for glob_size | file_count
-	Paths      []string `json:"paths,omitempty"`      // Relative glob patterns (supports * and **)
+	Metric     string   `json:"metric,omitempty"`     // Output metric key for glob_size | file_count | web_entry_gzip (JS)
+	CSSMetric  string   `json:"cssMetric,omitempty"`  // Optional CSS gzip KB metric key for web_entry_gzip
+	Paths      []string `json:"paths,omitempty"`      // Relative glob patterns (or index.html path for web_entry_gzip)
 	Unit       string   `json:"unit,omitempty"`       // glob_size unit: bytes | kb (default) | mb
 	MissingOK  bool     `json:"missingOk,omitempty"`  // Emit 0 instead of skipping when 0 files match
 	TimeoutSec int      `json:"timeoutSec,omitempty"` // Command timeout (default 15s)
@@ -178,7 +182,7 @@ func normalizeSpec(spec *RepoSpec) {
 			p.Name = p.ID
 		}
 		switch strings.ToLower(strings.TrimSpace(p.Kind)) {
-		case "glob_size", "file_count":
+		case "glob_size", "file_count", "web_entry_gzip":
 			p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
 		default:
 			p.Kind = "cmd"

@@ -40,6 +40,7 @@ func replayCommitStream(
 	baseTree []treeEntry,
 	cached map[store.BlobCacheKey]*lang.FileIR,
 	docSizes map[string]int,
+	topoCfg *graph.TopologyConfig,
 ) replayResult {
 	curFiles := make(map[string]*lang.FileIR, len(baseTree))
 	curBootDocs := map[string]int{}
@@ -102,7 +103,7 @@ func replayCommitStream(
 		mass20, churnRate, reworkRate, adrChanges20, cogTokK := summarizeWindow(win, bootBytes)
 
 		isHead := idx == len(events)-1
-		snapM, outer, inners := graph.BuildSnapshot(curFiles, dup, isHead)
+		snapM, outer, inners := graph.BuildSnapshot(curFiles, dup, isHead, topoCfg)
 		if idx == 0 {
 			baseLine = makeBaseline(snapM)
 		}

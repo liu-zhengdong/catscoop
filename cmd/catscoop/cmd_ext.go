@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/catscoop/internal/engine"
+	"github.com/liu-zhengdong/catscoop/internal/server"
 	"github.com/liu-zhengdong/catscoop/internal/store"
 )
 
@@ -278,6 +279,86 @@ func runJudge(args []string) error {
 		os.Exit(1)
 	case engine.VerdictNoop:
 		os.Exit(2)
+	}
+	return nil
+}
+
+func runExport(args []string) error {
+	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	outDir := fs.String("out", "dist/health", "output directory for sliced static dashboard")
+	limit := fs.Int("limit", 200, "max first-parent commits to replay when scanning dirs")
+	dbPath := fs.String("data", "", "optional SQLite cache DB (uses temp DB when dirs are given without --data)")
+	benchFile := fs.String("bench-file", "", "optional bench-history.json to import for single exported repo")
+	ciCache := fs.String("ci-cache", "", "optional ci-cache.json to import for single exported repo")
+	ciSync := fs.Bool("ci-sync", false, "sync GitHub Actions CI timings via gh CLI before export")
+	noProbes := fs.Bool("no-probes", false, "skip executing custom probes on HEAD")
+	name := fs.String("name", "", "optional repo display name (single repo only)")
+	_ = parseFlexible(fs, args)
+
+	dirs := fs.Args()
+	useDB := strings.TrimSpace(*dbPath)
+	var cleanupDir string
+	if useDB == "" {
+		if len(dirs) > 0 {
+			tmp, err := os.MkdirTemp("", "catscoop-export-*")
+			if err != nil {
+				return err
+			}
+			cleanupDir = tmp
+			defer os.RemoveAll(cleanupDir)
+			useDB = filepath.Join(tmp, "export.db")
+		} else {
+			useDB = defaultDBPath()
+		}
+	}
+
+	st, err := store.Open(useDB)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	var repoIDs []string
+	for _, d := range dirs {
+		n := ""
+		if len(dirs) == 1 {
+			n = *name
+		}
+		stats, err := engine.ScanRepoHistory(st, d, engine.ScanOptions{
+			Limit:     *limit,
+			Name:      n,
+			RunProbes: !*noProbes,
+		})
+		if err != nil {
+			return err
+		}
+		repoIDs = append(repoIDs, stats.RepoID)
+		if *benchFile != "" && len(dirs) == 1 {
+			if _, err := engine.ImportBenchFile(st, d, *benchFile); err != nil {
+				fmt.Fprintf(os.Stderr, "[catscoop] 跳过基准导入：%v\n", err)
+			}
+		}
+		if *ciCache != "" && len(dirs) == 1 {
+			if _, err := engine.ImportCICacheFile(st, d, *ciCache); err != nil {
+				fmt.Fprintf(os.Stderr, "[catscoop] 跳过 CI 缓存导入：%v\n", err)
+			}
+		}
+		if *ciSync {
+			if _, err := engine.SyncGitHubCI(st, d, 60); err != nil {
+				fmt.Fprintf(os.Stderr, "[catscoop] 跳过 CI 同步：%v\n", err)
+			}
+		}
+	}
+
+	exp, err := server.ExportStaticSite(st, *outDir, version, repoIDs)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("[catscoop] 已导出分片静态站点至 %s（%d 仓 · %d 文件 · 总计 %.1f KB）\n",
+		exp.OutDir, len(exp.Repos), exp.FilesCount, exp.TotalKB)
+	for _, r := range exp.Repos {
+		fmt.Printf("  · %s (%s) · %d commits · 首屏 overview-180.json %.1f KB · CI %d · 基准 %d\n",
+			r.Name, r.HeadSHA[:min(7, len(r.HeadSHA))], r.CommitCount, r.OverviewKB, r.CIMeasured, r.BenchCount)
 	}
 	return nil
 }

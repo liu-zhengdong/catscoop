@@ -106,7 +106,11 @@ type SnapshotMetrics struct {
 }
 
 // BuildSnapshot computes unified metrics, outer topology, and optional per-module inner topologies.
-func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, buildInner bool) (SnapshotMetrics, OuterTopology, map[string]InnerTopology) {
+func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, buildInner bool, cfgs ...*TopologyConfig) (SnapshotMetrics, OuterTopology, map[string]InnerTopology) {
+	var cfg *TopologyConfig
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
 	m := SnapshotMetrics{LangLOC: map[string]int{}, LangTests: map[string]int{}}
 	routeSet := map[string]bool{}
 	tableSet := map[string]bool{}
@@ -325,7 +329,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		kind := 0
 		if isCyc {
 			kind = 2
-		} else if !isHealthyEdge(ek.src, ek.dst, ek.l) {
+		} else if !isHealthyEdgeWithConfig(ek.src, ek.dst, ek.l, cfg) {
 			kind = 1
 			netCount++
 			a.NetOut++

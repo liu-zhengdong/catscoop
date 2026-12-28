@@ -171,6 +171,41 @@ func isFoundationMod(mod, l string) bool {
 	return false
 }
 
+// TopologyConfig lets repositories declare shared foundation/assembly modules in .catscoop.json.
+type TopologyConfig struct {
+	FoundationModules []string `json:"foundationModules,omitempty"`
+	AssemblyModules   []string `json:"assemblyModules,omitempty"`
+}
+
+func matchesModList(mod string, patterns []string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	low := strings.ToLower(mod)
+	for _, p := range patterns {
+		q := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p), "/"))
+		if q == "" {
+			continue
+		}
+		if low == q || strings.HasPrefix(low, q+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func isHealthyEdgeWithConfig(src, dst, l string, cfg *TopologyConfig) bool {
+	if isAssemblyMod(src, l) || (cfg != nil && matchesModList(src, cfg.AssemblyModules)) {
+		return true
+	}
+	srcFound := isFoundationMod(src, l) || (cfg != nil && matchesModList(src, cfg.FoundationModules))
+	dstFound := isFoundationMod(dst, l) || (cfg != nil && matchesModList(dst, cfg.FoundationModules))
+	if !srcFound && dstFound {
+		return true
+	}
+	return isHealthyEdge(src, dst, l)
+}
+
 func isHealthyEdge(src, dst, l string) bool {
 	if isAssemblyMod(src, l) {
 		return true

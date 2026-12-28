@@ -13,16 +13,21 @@ import (
 const DefaultRatchetFile = ".catscoop.ratchet.json"
 
 type RatchetLimits struct {
-	NewFileMaxLOC      int `json:"newFileMaxLoc"`
-	FileBuffer         int `json:"fileBuffer"`
-	NewFuncMaxLOC      int `json:"newFuncMaxLoc"`
-	FuncBuffer         int `json:"funcBuffer"`
-	MaxCouplingEdges   int `json:"maxCouplingEdges"`
-	MaxCycleNodes      int `json:"maxCycleNodes"`
-	MaxDupLines        int `json:"maxDupLines"`
-	MaxHardFindings    int `json:"maxHardFindings"`
-	MaxDebtMarkers     int `json:"maxDebtMarkers"`
-	MaxLayerViolations int `json:"maxLayerViolations"`
+	NewFileMaxLOC         int     `json:"newFileMaxLoc"`
+	FileBuffer            int     `json:"fileBuffer"`
+	NewFileMaxKB          float64 `json:"newFileMaxKB,omitempty"`
+	FileKBBuffer          float64 `json:"fileKBBuffer,omitempty"`
+	NewFuncMaxLOC         int     `json:"newFuncMaxLoc"`
+	FuncBuffer            int     `json:"funcBuffer"`
+	NewComponentMaxStates int     `json:"newComponentMaxStates,omitempty"`
+	StateBuffer           int     `json:"stateBuffer,omitempty"`
+	MaxCouplingEdges      int     `json:"maxCouplingEdges"`
+	MaxCycleNodes         int     `json:"maxCycleNodes"`
+	MaxDupLines           int     `json:"maxDupLines"`
+	MaxHardFindings       int     `json:"maxHardFindings"`
+	MaxDebtMarkers        int     `json:"maxDebtMarkers"`
+	MaxLayerViolations    int     `json:"maxLayerViolations"`
+	MaxGoSerialTests      *int    `json:"maxGoSerialTests,omitempty"`
 }
 
 type CustomRatchetCap struct {
@@ -32,11 +37,13 @@ type CustomRatchetCap struct {
 }
 
 type Ratchet struct {
-	Version int                         `json:"version"`
-	Limits  RatchetLimits               `json:"limits"`
-	Files   map[string]int              `json:"files"`
-	Funcs   map[string]int              `json:"funcs"`
-	Custom  map[string]CustomRatchetCap `json:"custom,omitempty"`
+	Version     int                         `json:"version"`
+	Limits      RatchetLimits               `json:"limits"`
+	Files       map[string]int              `json:"files"`
+	FileBytesKB map[string]float64          `json:"fileBytesKB,omitempty"`
+	Funcs       map[string]int              `json:"funcs"`
+	WebStates   map[string]int              `json:"webStates,omitempty"`
+	Custom      map[string]CustomRatchetCap `json:"custom,omitempty"`
 }
 
 type GateViolation struct {
@@ -216,6 +223,7 @@ func EvaluateRatchet(scan *WorkspaceScan, r *Ratchet) GateResult {
 	checkScalar("dup-lines", "跨文件重复代码行", scan.Metrics.DupLines, lim.MaxDupLines)
 	checkScalar("hard-ast-findings", "AST 严重红线发现", scan.Metrics.HardFindings, lim.MaxHardFindings)
 	checkScalar("debt-markers", "代码债务标记", scan.Metrics.DebtMarkers, lim.MaxDebtMarkers)
+	evaluateExtendedRatchets(scan, r, &res)
 	evaluateCustomRatchets(scan, r, &res)
 
 	sort.Slice(res.Violations, func(i, j int) bool { return res.Violations[i].Rule < res.Violations[j].Rule })
@@ -284,6 +292,7 @@ func TightenRatchet(scan *WorkspaceScan, r *Ratchet) (Ratchet, int) {
 		}
 	}
 	next.Funcs = nextFuncs
+	tightenExtendedRatchets(scan, r, &next, &tightened)
 	next.Custom, tightened = tightenCustomRatchets(scan, r, tightened)
 	return next, tightened
 }

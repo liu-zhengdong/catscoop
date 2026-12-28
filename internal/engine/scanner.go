@@ -225,7 +225,11 @@ func buildWorkspaceScan(absRoot string, paths []string, readSrc func(rel string)
 		}
 	}
 
-	metrics, outer, inners := graph.BuildSnapshot(fileMap, dup, true)
+	var topoCfg *graph.TopologyConfig
+	if spec, _, err := LoadRepoSpec(absRoot); err == nil && spec != nil {
+		topoCfg = spec.Topology
+	}
+	metrics, outer, inners := graph.BuildSnapshot(fileMap, dup, true, topoCfg)
 	hotspots, monoliths, findings := buildHeadArtifacts(fileMap)
 
 	return &WorkspaceScan{
@@ -580,7 +584,11 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	}
 
 	// 5. Replay commit stream in memory with rolling conserved window
-	rep := replayCommitStream(events, baseTree, cached, docSizes)
+	var topoCfg *graph.TopologyConfig
+	if spec, _, err := LoadRepoSpec(absPath); err == nil && spec != nil {
+		topoCfg = spec.Topology
+	}
+	rep := replayCommitStream(events, baseTree, cached, docSizes, topoCfg)
 	hotspots, monoliths, findings := buildHeadArtifacts(rep.curFiles)
 	dups := rep.dup.TopPairs(30)
 	subsystems := buildSubsystemGrowth(rep.baseModLOC, rep.curFiles)

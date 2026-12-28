@@ -150,9 +150,13 @@ catscoop metric push /path/to/repo apk_mb=18.4 cold_start_ms=420
 
 参考本仓库自带的 [.catscoop.json](.catscoop.json) 狗粮配置（使用纯 Go 跨平台 `glob_size` 探针监控前端 JS 包体 + 密度派生公式 + 声明式「质量洞察」仓）。
 
-### 4. 性能基准与 CI 历史同步
+### 4. 导出分片静态站点（GitHub Pages / 内网静态托管）与基准/CI 同步
 
 ```sh
+# 导出为按仓、按模块分片加载的静态站点（不塞单块巨型 JSON，直接放进 gh-pages/health/ 即可访问）
+catscoop export /path/to/repo --out dist/health --bench-file bench-history.json --ci-sync
+
+# 单独采集性能基准与 GitHub Actions CI 耗时
 catscoop bench record /path/to/repo
 catscoop bench import /path/to/repo --file bench-history.json
 catscoop ci sync /path/to/repo

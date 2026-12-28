@@ -1,4 +1,5 @@
 import { LayoutGrid, Moon, Plus, RefreshCw, Sun } from "lucide-react";
+import { IS_STATIC_MODE } from "../lib/api";
 import { fmtDate } from "../lib/metrics";
 import type { CommitMetrics, RepoRecord, ViewSpec } from "../lib/types";
 
@@ -110,7 +111,7 @@ export function HeroBanner({
                 </span>
               )}
 
-              {repos.length > 0 && (
+              {repos.length > 0 && (!IS_STATIC_MODE || repos.length > 1) && (
                 <select
                   className="hero-select"
                   value={activeRepo?.id ?? ""}
@@ -169,10 +170,12 @@ export function HeroBanner({
         <div className="topbar-right">
           {activeRepo ? (
             <>
-              <button className="pill-btn" onClick={() => onSelectRepo(null)} title="回到全部仓库卡片总览">
-                <LayoutGrid size={14} />
-                全部仓库
-              </button>
+              {repos.length > 1 && (
+                <button className="pill-btn" onClick={() => onSelectRepo(null)} title="回到全部仓库卡片总览">
+                  <LayoutGrid size={14} />
+                  全部仓库
+                </button>
+              )}
               <div className="seg" role="group" aria-label="横轴模式">
                 <button
                   className={`seg-btn ${axisMode === "commit" ? "is-active" : ""}`}
@@ -200,22 +203,24 @@ export function HeroBanner({
                   ))}
                 </div>
               )}
-              <button
-                className="pill-btn"
-                onClick={onRescan}
-                disabled={scanning}
-                title="触发增量扫描（命中 SQLite blob 缓存毫秒级更新）"
-              >
-                <RefreshCw size={13} className={scanning ? "spin" : ""} />
-                {scanning ? "扫描中…" : "增量扫描"}
-              </button>
+              {!IS_STATIC_MODE && (
+                <button
+                  className="pill-btn"
+                  onClick={onRescan}
+                  disabled={scanning}
+                  title="触发增量扫描（命中 SQLite blob 缓存毫秒级更新）"
+                >
+                  <RefreshCw size={13} className={scanning ? "spin" : ""} />
+                  {scanning ? "扫描中…" : "增量扫描"}
+                </button>
+              )}
             </>
-          ) : (
+          ) : !IS_STATIC_MODE ? (
             <button className="pill-btn" onClick={onOpenAdd}>
               <Plus size={14} />
               添加本地仓库
             </button>
-          )}
+          ) : null}
 
           <button
             className="icon-btn"
