@@ -41,7 +41,23 @@ func Good(items []string) {
 	for _, s := range items {
 		// catscoop:allow intentional test
 		_ = regexp.MustCompile(s)
+		// Loop-local O(1) string formatting must NOT trigger go/loop-string-concat
+		label := s
+		if label != "" {
+			label += "!"
+		}
+		_ = label
 	}
+}
+func NestedBad(lines []string) string {
+	for i, m := range lines {
+		full := m
+		for j := i + 1; j < len(lines); j++ {
+			full += lines[j]
+		}
+		_ = full
+	}
+	return ""
 }
 var precompiled = func() []*regexp.Regexp {
 	var out []*regexp.Regexp
@@ -81,6 +97,16 @@ func init() {
 	}
 	if reCount != 1 {
 		t.Errorf("expected 1 loop-regexp-compile (Good suppressed), got %d", reCount)
+	}
+	// Bad() + NestedBad() = 2 loop-string-concat (Good() loop-local label += must NOT fire)
+	concatCount := 0
+	for _, f := range ir.Findings {
+		if f.Rule == "go/loop-string-concat" {
+			concatCount++
+		}
+	}
+	if concatCount != 2 {
+		t.Errorf("expected 2 loop-string-concat (outer + nested, excluding loop-local), got %d (%+v)", concatCount, ir.Findings)
 	}
 }
 

@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 3
+const AnalyzerVersion = 4
 
 // MinTrackedFuncLOC keeps blob_ir compact while capturing both Java/TS (120+)
 // and Go (200+) long-function thresholds.

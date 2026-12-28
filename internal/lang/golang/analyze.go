@@ -249,6 +249,7 @@ func isStringExpr(e ast.Expr, strVars map[string]bool) bool {
 
 func collectStrVars(fn ast.Node) map[string]bool {
 	m := map[string]bool{}
+	strSlices := map[string]bool{}
 	var params *ast.FieldList
 	switch f := fn.(type) {
 	case *ast.FuncDecl:
@@ -262,11 +263,23 @@ func collectStrVars(fn ast.Node) map[string]bool {
 				for _, n := range fl.Names {
 					m[n.Name] = true
 				}
+			} else if arr, ok := fl.Type.(*ast.ArrayType); ok {
+				if elt, ok := arr.Elt.(*ast.Ident); ok && elt.Name == "string" {
+					for _, n := range fl.Names {
+						strSlices[n.Name] = true
+					}
+				}
 			}
 		}
 	}
 	ast.Inspect(fn, func(n ast.Node) bool {
 		switch s := n.(type) {
+		case *ast.RangeStmt:
+			if x, ok := s.X.(*ast.Ident); ok && strSlices[x.Name] {
+				if v, ok := s.Value.(*ast.Ident); ok && v.Name != "_" {
+					m[v.Name] = true
+				}
+			}
 		case *ast.ValueSpec:
 			isStrType := false
 			if id, ok := s.Type.(*ast.Ident); ok && id.Name == "string" {
@@ -460,8 +473,8 @@ func scanFuncPerf(relPath, fnSym string, fnNode ast.Node, body *ast.BlockStmt, r
 	out := scanTickerLeaks(relPath, fnSym, body, results, aliases, allowed, lineOf)
 	strVars := collectStrVars(fnNode)
 
-	var walk func(node ast.Node, loopDepth int, parentBlock *ast.BlockStmt)
-	walk = func(node ast.Node, loopDepth int, parentBlock *ast.BlockStmt) {
+	var walk func(node ast.Node, loopDepth int, parentBlock *ast.BlockStmt, declDepth map[string]int)
+	walk = func(node ast.Node, loopDepth int, parentBlock *ast.BlockStmt, declDepth map[string]int) {
 		if node == nil {
 			return
 		}
@@ -471,23 +484,36 @@ func scanFuncPerf(relPath, fnSym string, fnNode ast.Node, body *ast.BlockStmt, r
 				return
 			}
 		case *ast.BlockStmt:
+			localDepth := declDepth
+			if loopDepth > 0 {
+				localDepth = make(map[string]int, len(declDepth)+4)
+				for k, v := range declDepth {
+					localDepth[k] = v
+				}
+			}
 			for _, st := range cur.List {
-				walk(st, loopDepth, cur)
+				recordLocalDeclDepth(st, loopDepth, localDepth)
+				walk(st, loopDepth, cur, localDepth)
 			}
 			return
 		case *ast.ForStmt:
-			walk(cur.Init, loopDepth, parentBlock)
-			walk(cur.Cond, loopDepth, parentBlock)
-			walk(cur.Post, loopDepth, parentBlock)
-			walk(cur.Body, loopDepth+1, nil)
+			walk(cur.Init, loopDepth, parentBlock, declDepth)
+			walk(cur.Cond, loopDepth, parentBlock, declDepth)
+			walk(cur.Post, loopDepth, parentBlock, declDepth)
+			walk(cur.Body, loopDepth+1, nil, declDepth)
 			return
 		case *ast.RangeStmt:
-			walk(cur.X, loopDepth, parentBlock)
-			walk(cur.Body, loopDepth+1, nil)
+			walk(cur.X, loopDepth, parentBlock, declDepth)
+			walk(cur.Body, loopDepth+1, nil, declDepth)
 			return
 		case *ast.AssignStmt:
 			if loopDepth > 0 && cur.Tok == token.ADD_ASSIGN && len(cur.Lhs) == 1 && len(cur.Rhs) == 1 {
 				lhsId, isId := cur.Lhs[0].(*ast.Ident)
+				if isId {
+					if d, ok := declDepth[lhsId.Name]; ok && d >= loopDepth {
+						break
+					}
+				}
 				if ((isId && strVars[lhsId.Name]) || isStringExpr(cur.Rhs[0], strVars)) && !blockExitsAfter(parentBlock, cur) {
 					ln := lineOf(cur.Pos())
 					if !lang.IsAllowedLine(allowed, ln) {
@@ -557,12 +583,40 @@ func scanFuncPerf(relPath, fnSym string, fnNode ast.Node, body *ast.BlockStmt, r
 			if child == node {
 				return true
 			}
-			walk(child, loopDepth, parentBlock)
+			walk(child, loopDepth, parentBlock, declDepth)
 			return false
 		})
 	}
-	walk(body, 0, nil)
+	walk(body, 0, nil, map[string]int{})
 	return out
+}
+
+func recordLocalDeclDepth(st ast.Stmt, loopDepth int, declDepth map[string]int) {
+	if loopDepth <= 0 {
+		return
+	}
+	switch s := st.(type) {
+	case *ast.AssignStmt:
+		if s.Tok == token.DEFINE {
+			for _, lhs := range s.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
+					declDepth[id.Name] = loopDepth
+				}
+			}
+		}
+	case *ast.DeclStmt:
+		if gd, ok := s.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+			for _, sp := range gd.Specs {
+				if vs, ok := sp.(*ast.ValueSpec); ok {
+					for _, nm := range vs.Names {
+						if nm.Name != "_" {
+							declDepth[nm.Name] = loopDepth
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 type serialTest struct {
