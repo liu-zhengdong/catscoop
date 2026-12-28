@@ -150,7 +150,18 @@ catscoop metric push /path/to/repo apk_mb=18.4 cold_start_ms=420
 
 参考本仓库自带的 [.catscoop.json](.catscoop.json) 狗粮配置（使用纯 Go 跨平台 `glob_size` 探针监控前端 JS 包体 + 密度派生公式 + 声明式「质量洞察」仓）。
 
-### 4. 导出分片静态站点（GitHub Pages / 内网静态托管）与基准/CI 同步
+### 4. 多人协作防棘轮冲突（双保险）
+
+1. **上游消除并发写（推荐）**：普通功能 PR 只跑 `catscoop check`（只读门禁），不手动修改 `.catscoop.ratchet.json`；合入 `main` 后由单写者 CI 自动运行 `catscoop ratchet` 维护唯一滚动收紧 PR，彻底消灭 PR 合并打架。
+2. **本机无冲突单调合并驱动**：棘轮文件天然满足单调交换律（并发瘦身永远取更严格水位，已毕业豁免保持删除）。在仓库根目录执行一次即可让本地 `git merge` / `rebase` 自动零冲突合并棘轮：
+
+```sh
+catscoop ratchet install-driver
+# 或手动三方合并：
+catscoop ratchet merge base.json ours.json theirs.json -o .catscoop.ratchet.json
+```
+
+### 5. 导出分片静态站点（GitHub Pages / 内网静态托管）与基准/CI 同步
 
 ```sh
 # 导出为按仓、按模块分片加载的静态站点（不塞单块巨型 JSON，直接放进 gh-pages/health/ 即可访问）

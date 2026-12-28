@@ -406,3 +406,80 @@ func resolveGitCommit(absDir, ref string) (string, int64) {
 	}
 	return parts[0], ts
 }
+
+func runRatchetMerge(args []string) error {
+	fs := flag.NewFlagSet("ratchet merge", flag.ExitOnError)
+	outPath := fs.String("o", "", "optional output file (defaults to overwriting <ours>, matching Git %O %A %B)")
+	verbose := fs.Bool("v", false, "print concurrent resolution summary to stderr")
+	_ = parseFlexible(fs, args)
+	if fs.NArg() != 3 {
+		return fmt.Errorf("用法：catscoop ratchet merge <base> <ours> <theirs> [-o <out>]")
+	}
+	notes, err := engine.MergeRatchetFiles(fs.Arg(0), fs.Arg(1), fs.Arg(2), *outPath)
+	if err != nil {
+		return err
+	}
+	if *verbose && len(notes) > 0 {
+		for _, n := range notes {
+			fmt.Fprintf(os.Stderr, "[catscoop:merge] %s\n", n)
+		}
+	}
+	return nil
+}
+
+func runRatchetInstallDriver(args []string) error {
+	fs := flag.NewFlagSet("ratchet install-driver", flag.ExitOnError)
+	cmdOverride := fs.String("cmd", "", "custom merge driver command (defaults to node scripts/catscoop.mjs or catscoop)")
+	noAttr := fs.Bool("no-gitattributes", false, "only configure .git/config without touching .gitattributes")
+	_ = parseFlexible(fs, args)
+
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	topOut, err := exec.Command("git", "-C", absDir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return fmt.Errorf("未在 Git 仓库中（%s）：%w", absDir, err)
+	}
+	root := strings.TrimSpace(string(topOut))
+
+	driver := strings.TrimSpace(*cmdOverride)
+	if driver == "" {
+		if _, err := os.Stat(filepath.Join(root, "scripts", "catscoop.mjs")); err == nil {
+			driver = "node scripts/catscoop.mjs ratchet merge %O %A %B"
+		} else {
+			driver = "catscoop ratchet merge %O %A %B"
+		}
+	}
+	if out, err := exec.Command("git", "-C", root, "config", "merge.catscoop-ratchet.name", "CatScoop monotonic ratchet merge driver").CombinedOutput(); err != nil {
+		return fmt.Errorf("写入 git config name 失败：%w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("git", "-C", root, "config", "merge.catscoop-ratchet.driver", driver).CombinedOutput(); err != nil {
+		return fmt.Errorf("写入 git config driver 失败：%w (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	attrNote := "已跳过 .gitattributes"
+	if !*noAttr {
+		attrPath := filepath.Join(root, ".gitattributes")
+		line := "/" + engine.DefaultRatchetFile + " merge=catscoop-ratchet"
+		raw, _ := os.ReadFile(attrPath)
+		if !strings.Contains(string(raw), "merge=catscoop-ratchet") {
+			prefix := string(raw)
+			if len(prefix) > 0 && !strings.HasSuffix(prefix, "\n") {
+				prefix += "\n"
+			}
+			if err := os.WriteFile(attrPath, []byte(prefix+line+"\n"), 0o644); err != nil {
+				return fmt.Errorf("写入 %s 失败：%w", attrPath, err)
+			}
+			attrNote = "已更新 .gitattributes"
+		} else {
+			attrNote = ".gitattributes 已配置"
+		}
+	}
+	fmt.Printf("[catscoop] 已启用棘轮无冲突合并驱动（%s）\n  driver: %s\n", attrNote, driver)
+	return nil
+}

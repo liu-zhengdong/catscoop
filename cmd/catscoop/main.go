@@ -85,7 +85,7 @@ func printUsage() {
   catscoop check    [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
   catscoop judge    [dir] [--against HEAD|main|<sha>] [--format text|json|markdown] [--allow-test-drop]
   catscoop targets  [dir] [--top 12] [--ci|--local] [--json]
-  catscoop ratchet  [dir] [--init] [--ci|--local] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
+  catscoop ratchet  [dir] [--init] | merge <base> <ours> <theirs> [-o out] | install-driver [dir]
   catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java] [--json]
   catscoop probe    run [dir] [--stage all|local|ci] [--save] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
   catscoop metric   push [dir] key=val [key2=val2...] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
@@ -198,6 +198,14 @@ func runCheck(args []string) error {
 }
 
 func runRatchet(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "merge":
+			return runRatchetMerge(args[1:])
+		case "install-driver":
+			return runRatchetInstallDriver(args[1:])
+		}
+	}
 	fs := flag.NewFlagSet("ratchet", flag.ExitOnError)
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
 	initMode := fs.Bool("init", false, "initialize ratchet baseline")

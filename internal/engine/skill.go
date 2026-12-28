@@ -22,6 +22,8 @@ catscoop targets [dir] [--top 12] [--json]          # 确定性输出最高杠�
 catscoop judge [dir] --against main [--json]        # 对比基线客观裁决 PROMOTE(0) / REJECT(1) / NOOP(2)
 catscoop check [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
 catscoop ratchet [dir] [--init]                     # 初始化或单向收紧棘轮基线（只许变好）
+catscoop ratchet install-driver [dir]               # 一键配置 Git 无冲突单调合并驱动
+catscoop ratchet merge <base> <ours> <theirs>       # 三方单调合并棘轮文件（供 Git %O %A %B 调用）
 catscoop probe run [dir] --save                     # 单独跑自定义探针并落库到当前 commit
 catscoop metric push [dir] key=val [key2=val2...]   # 推入外部实测指标（包体/冷启/评测分等）
 catscoop scan [dir] [--limit 200]                   # 增量回放 Git 历史并执行 HEAD 探针
@@ -68,7 +70,7 @@ catscoop serve [dir]                                # 启动动态工作台（�
 
 ## 3. 棘轮与 RSI 纪律
 
-1. **只紧不松**：绝不通过手动调大 ` + "`.catscoop.ratchet.json`" + ` 躲避红灯；真正重构瘦身后运行 ` + "`catscoop ratchet`" + ` 单向收紧水位。
+1. **只紧不松 & 防多人冲突**：绝不通过手动调大 ` + "`.catscoop.ratchet.json`" + ` 躲避红灯；普通开发 PR 对棘轮只读不写，合入 ` + "`main`" + ` 后由单线流水线自动收紧；本机多 worktree 并行可运行 ` + "`catscoop ratchet install-driver`" + ` 启用三方单调无冲突合并驱动。
 2. **反馈即升尺**：用户每指出一类漏网隐患，优先沉淀为一条探针 + ` + "`ratchet: true`" + `（或 ` + "`severity: hard`" + ` 发现），确保换下一只 Agent 也能被同一把尺子兜住。
 3. **三步自动演进闭环**：
    - 选题：跑 ` + "`catscoop targets --json`" + ` 挑最高杠杆靶点（硬红线 > 棘轮贴线 > 警告/重复 > 复杂病灶）；
