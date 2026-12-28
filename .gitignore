@@ -1,0 +1,10 @@
+bin/
+*.db
+*.db-shm
+*.db-wal
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+internal/server/webdist/*
+!internal/server/webdist/.gitkeep
+.DS_Store

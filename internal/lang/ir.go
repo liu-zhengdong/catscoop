@@ -1,0 +1,87 @@
+package lang
+
+// AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
+// invalidating stale SQLite blob_ir entries cleanly.
+const AnalyzerVersion = 1
+
+// MinTrackedFuncLOC keeps blob_ir compact while capturing both Java/TS (120+)
+// and Go (200+) long-function thresholds.
+const MinTrackedFuncLOC = 80
+
+type Severity string
+
+const (
+	SeverityHard Severity = "hard"
+	SeverityWarn Severity = "warn"
+	SeverityInfo Severity = "info"
+)
+
+type ImportRef struct {
+	Spec    string `json:"s"`
+	Runtime bool   `json:"r,omitempty"`
+}
+
+type FuncInfo struct {
+	Name        string `json:"n"`
+	DisplayName string `json:"d"`
+	Line        int    `json:"l"`
+	EndLine     int    `json:"e"`
+	LOC         int    `json:"loc"`
+	Branches    int    `json:"b"`
+}
+
+type ClassInfo struct {
+	Name   string `json:"n"`
+	Fields int    `json:"f"`
+	Line   int    `json:"l"`
+}
+
+type Finding struct {
+	Rule     string   `json:"rule"`
+	Severity Severity `json:"severity"`
+	Lang     string   `json:"lang"`
+	File     string   `json:"file"`
+	Line     int      `json:"line"`
+	Symbol   string   `json:"symbol,omitempty"`
+	Detail   string   `json:"detail"`
+}
+
+type DupWindow struct {
+	Hash  uint64 `json:"h"`
+	Start int    `json:"s"`
+	End   int    `json:"e"`
+}
+
+type DupFingerprint struct {
+	NormLines int         `json:"n"`
+	Windows   []DupWindow `json:"w,omitempty"`
+}
+
+// FileIR is the single canonical structural representation produced by every
+// language analyzer. Downstream graph, history, ratchet, and server packages
+// operate exclusively on FileIR without knowing language AST details.
+type FileIR struct {
+	Path        string          `json:"p"`
+	Lang        string          `json:"l"`
+	Module      string          `json:"m"`
+	Package     string          `json:"pkg,omitempty"`
+	IsTest      bool            `json:"t,omitempty"`
+	LOC         int             `json:"loc"`
+	Bytes       int             `json:"bytes"`
+	Branches    int             `json:"br"`
+	Imports     []ImportRef     `json:"imp,omitempty"`
+	Functions   []FuncInfo      `json:"fn,omitempty"`
+	TopSymbols  []string        `json:"tsym,omitempty"`
+	RefSymbols  []string        `json:"rsym,omitempty"`
+	Routes      []string        `json:"rt,omitempty"`
+	Tables      []string        `json:"tbl,omitempty"`
+	ClassFields []ClassInfo     `json:"cls,omitempty"`
+	HookStates  int             `json:"hs,omitempty"`
+	HookRefs    int             `json:"hr,omitempty"`
+	HookEffects int             `json:"he,omitempty"`
+	DebtMarkers int             `json:"debt,omitempty"`
+	TestSkips   int             `json:"skip,omitempty"`
+	Findings    []Finding       `json:"f,omitempty"`
+	Dup         *DupFingerprint `json:"dup,omitempty"`
+	ParseError  string          `json:"err,omitempty"`
+}

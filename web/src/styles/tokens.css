@@ -1,0 +1,138 @@
+:root {
+  color-scheme: light;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "PingFang SC", Helvetica, Arial, sans-serif;
+  --font-mono: "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+
+  --canvas: #f4f3ef;
+  --card: #ffffff;
+  --seg-bg: rgba(48, 44, 38, 0.055);
+  --hover: rgba(48, 44, 38, 0.048);
+  --selected: rgba(48, 44, 38, 0.075);
+  --tile-selected: #eff3f8;
+  --tile-compare: #eaf5f1;
+  --tile-hover: #fcfcfa;
+
+  --ink-strong: #171715;
+  --ink: #37352f;
+  --ink-2: rgba(55, 53, 47, 0.72);
+  --ink-3: rgba(55, 53, 47, 0.60);
+  --hairline: rgba(48, 44, 38, 0.085);
+  --grid-line: rgba(48, 44, 38, 0.072);
+  --axis-ink: rgba(55, 53, 47, 0.58);
+  --crosshair: rgba(23, 23, 21, 0.3);
+
+  --blue: #2383e2;
+  --blue-ink: #196ec2;
+  --blue-tint: rgba(35, 131, 226, 0.1);
+  --green: #0f7b6c;
+  --green-ink: #0c695c;
+  --green-tint: rgba(15, 123, 108, 0.1);
+  --amber: #c47f17;
+  --amber-ink: #9c610a;
+  --amber-tint: rgba(196, 127, 23, 0.11);
+  --danger: #d94343;
+  --danger-ink: #b83232;
+  --danger-tint: rgba(217, 67, 67, 0.1);
+  --purple: #84259c;
+  --purple-tint: rgba(132, 37, 156, 0.1);
+
+  --lang-go: #0f7b6c;
+  --lang-ts: #196ec2;
+  --lang-java: #9c610a;
+
+  --card-shadow: 0 2px 8px rgba(18, 16, 13, 0.05), 0 0 0 1px rgba(25, 23, 20, 0.055);
+  --kpi-shadow: 0 8px 20px rgba(18, 16, 13, 0.08), 0 1px 3px rgba(18, 16, 13, 0.05), 0 0 0 1px rgba(25, 23, 20, 0.055);
+  --shadow-pop: 0 10px 26px rgba(15, 15, 15, 0.12), 0 2px 6px rgba(15, 15, 15, 0.06), 0 0 0 1px rgba(15, 15, 15, 0.06);
+  --r-sm: 6px;
+  --r-md: 12px;
+  --r-lg: 16px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #161614;
+  --card: #201f1d;
+  --seg-bg: rgba(255, 255, 255, 0.065);
+  --hover: rgba(255, 255, 255, 0.055);
+  --selected: rgba(255, 255, 255, 0.09);
+  --tile-selected: rgba(59, 147, 236, 0.16);
+  --tile-compare: rgba(77, 171, 154, 0.16);
+  --tile-hover: #272523;
+
+  --ink-strong: #f4f3ef;
+  --ink: #dcdad6;
+  --ink-2: #b0ada7;
+  --ink-3: #83807a;
+  --hairline: rgba(255, 255, 255, 0.085);
+  --grid-line: rgba(255, 255, 255, 0.08);
+  --axis-ink: rgba(244, 243, 239, 0.45);
+  --crosshair: rgba(244, 243, 239, 0.34);
+
+  --blue: #4a9df0;
+  --blue-ink: #79b8f7;
+  --blue-tint: rgba(74, 157, 240, 0.18);
+  --green: #4dab9a;
+  --green-ink: #6ecab9;
+  --green-tint: rgba(77, 171, 154, 0.16);
+  --amber: #e6a944;
+  --amber-ink: #f0bc64;
+  --amber-tint: rgba(230, 169, 68, 0.16);
+  --danger: #ff7369;
+  --danger-ink: #ff948d;
+  --danger-tint: rgba(255, 115, 105, 0.17);
+  --purple: #c584d8;
+  --purple-tint: rgba(197, 132, 216, 0.16);
+
+  --lang-go: #4dab9a;
+  --lang-ts: #4a9df0;
+  --lang-java: #e6a944;
+
+  --card-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.065);
+  --kpi-shadow: 0 10px 24px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.num,
+.mono {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}

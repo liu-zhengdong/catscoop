@@ -1,0 +1,186 @@
+package registry_test
+
+import (
+	"testing"
+
+	"github.com/liu-zhengdong/catscoop/internal/lang"
+	"github.com/liu-zhengdong/catscoop/internal/lang/registry"
+)
+
+func hasRule(findings []lang.Finding, rule string) bool {
+	for _, f := range findings {
+		if f.Rule == rule {
+			return true
+		}
+	}
+	return false
+}
+
+func TestGoASTProbes(t *testing.T) {
+	t.Parallel()
+	src := []byte(`package demo
+import (
+	"regexp"
+	"time"
+	"database/sql"
+)
+func Bad(db *sql.DB, items []string) string {
+	tk := time.NewTicker(time.Second)
+	_ = tk
+	out := ""
+	for _, s := range items {
+		_ = regexp.MustCompile(s)
+		_, _ = db.Query("SELECT 1")
+		out += s
+	}
+	return out
+}
+func Good(items []string) {
+	tk := time.NewTicker(time.Second)
+	defer tk.Stop()
+	for _, s := range items {
+		// catscoop:allow intentional test
+		_ = regexp.MustCompile(s)
+	}
+}
+`)
+	ir, ok := registry.Analyze("internal/demo/bad.go", src)
+	if !ok {
+		t.Fatal("expected go detection")
+	}
+	if !hasRule(ir.Findings, "go/ticker-no-stop") {
+		t.Errorf("missing go/ticker-no-stop in %+v", ir.Findings)
+	}
+	if !hasRule(ir.Findings, "go/loop-regexp-compile") {
+		t.Errorf("missing go/loop-regexp-compile in %+v", ir.Findings)
+	}
+	if !hasRule(ir.Findings, "go/loop-sql-query") {
+		t.Errorf("missing go/loop-sql-query in %+v", ir.Findings)
+	}
+	if !hasRule(ir.Findings, "go/loop-string-concat") {
+		t.Errorf("missing go/loop-string-concat in %+v", ir.Findings)
+	}
+	// Good() regexp compile is suppressed by catscoop:allow -> exactly 1 loop-regexp-compile
+	reCount := 0
+	for _, f := range ir.Findings {
+		if f.Rule == "go/loop-regexp-compile" {
+			reCount++
+		}
+	}
+	if reCount != 1 {
+		t.Errorf("expected 1 loop-regexp-compile (Good suppressed), got %d", reCount)
+	}
+}
+
+func TestTSReactASTImportsAndEffectCleanup(t *testing.T) {
+	t.Parallel()
+	src := []byte(`import type { Agent } from "./api";
+import { useEffect, useState as myState } from "react";
+type Member = import("./api").Agent;
+export function Widget() {
+  const [x] = myState(0);
+  useEffect(() => {
+    window.addEventListener("resize", () => {});
+  }, []);
+  useEffect(() => {
+    const h = () => {};
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+  return <div>{x}</div>;
+}
+`)
+	ir, ok := registry.Analyze("web/src/components/chat/Widget.tsx", src)
+	if !ok {
+		t.Fatal("expected tsx detection")
+	}
+	if ir.HookStates != 1 || ir.HookEffects != 2 {
+		t.Errorf("hooks got states=%d effects=%d, want 1, 2", ir.HookStates, ir.HookEffects)
+	}
+	// ./api must be type-only (Runtime=false), even with `type Member = import("./api").Agent`!
+	for _, imp := range ir.Imports {
+		if imp.Spec == "./api" && imp.Runtime {
+			t.Errorf("expected ./api to be type-only, got runtime=true")
+		}
+	}
+	// Exactly 1 effect-no-cleanup finding (first useEffect only)
+	leaks := 0
+	for _, f := range ir.Findings {
+		if f.Rule == "react/effect-no-cleanup" {
+			leaks++
+		}
+	}
+	if leaks != 1 {
+		t.Errorf("expected 1 react/effect-no-cleanup, got %d (%+v)", leaks, ir.Findings)
+	}
+}
+
+func TestJavaASTProbesAndAntiFalsePositives(t *testing.T) {
+	t.Parallel()
+	// 1. Interface @Transactional must NOT trigger tx-non-public
+	iface := []byte(`package com.demo.service;
+import org.springframework.transaction.annotation.Transactional;
+public interface OrderService {
+    @Transactional
+    int close(Long id);
+}
+`)
+	irIface, _ := registry.Analyze("src/main/java/com/demo/service/OrderService.java", iface)
+	if hasRule(irIface.Findings, "java/tx-non-public") {
+		t.Errorf("interface method must not trigger java/tx-non-public: %+v", irIface.Findings)
+	}
+
+	// 2. Controller importing Spring's org.springframework.dao.* must NOT trigger controller-direct-dao,
+	//    while importing project com.demo.mapper.OrderMapper MUST trigger it.
+	ctrl := []byte(`package com.demo.controller;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import com.demo.mapper.OrderMapper;
+@RestController
+public class OrderController {
+    @GetMapping("/orders")
+    public void list() {}
+}
+`)
+	irCtrl, _ := registry.Analyze("src/main/java/com/demo/controller/OrderController.java", ctrl)
+	ctrlDaoCount := 0
+	for _, f := range irCtrl.Findings {
+		if f.Rule == "java/controller-direct-dao" {
+			ctrlDaoCount++
+		}
+	}
+	if ctrlDaoCount != 1 {
+		t.Errorf("expected 1 controller-direct-dao (ignoring springframework.dao), got %d: %+v", ctrlDaoCount, irCtrl.Findings)
+	}
+	if len(irCtrl.Routes) != 1 {
+		t.Errorf("expected 1 route, got %v", irCtrl.Routes)
+	}
+
+	// 3. Concrete service class with loop DAO call, private @Transactional, and empty catch
+	svc := []byte(`package com.demo.service.impl;
+import org.springframework.transaction.annotation.Transactional;
+public class OrderServiceImpl {
+    @Transactional
+    private void syncAll(java.util.List<Object> list) {
+        for (Object item : list) {
+            orderMapper.insert(item);
+        }
+        try {
+            work();
+        } catch (Exception e) {
+        }
+    }
+}
+`)
+	irSvc, _ := registry.Analyze("src/main/java/com/demo/service/impl/OrderServiceImpl.java", svc)
+	if !hasRule(irSvc.Findings, "java/loop-dao-call") {
+		t.Errorf("expected java/loop-dao-call in %+v", irSvc.Findings)
+	}
+	if !hasRule(irSvc.Findings, "java/tx-non-public") {
+		t.Errorf("expected java/tx-non-public in %+v", irSvc.Findings)
+	}
+	if !hasRule(irSvc.Findings, "java/empty-catch") {
+		t.Errorf("expected java/empty-catch in %+v", irSvc.Findings)
+	}
+}
