@@ -17,8 +17,8 @@ var (
 	numLitRe   = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
 	wsRe       = regexp.MustCompile(`\s+`)
 	trivialRe  = regexp.MustCompile(`^(?:[{}\[\](),;:]+|(?:package|import)\b.*|\}\s*else\s*\{|if\s+err\s*!=\s*nil\s*\{|return(?:\s+(?:nil|err|null|false|true))?;?)$`)
-	codeDebtRe = regexp.MustCompile(`\b(?:TODO|FIXME|HACK)\b|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable|@SuppressWarnings`)
-	testSkipRe = regexp.MustCompile(`\bt\.Skip(?:f|Now)?\s*\(|\b(?:it|test|describe)\.skip\s*\(|@Disabled\b|@Ignore\b`)
+	codeDebtRe = regexp.MustCompile(`\b(?:TODO|FIXME|HACK)\b|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable|@SuppressWarnings|#\s*(?:type:\s*ignore|noqa\b)`)
+	testSkipRe = regexp.MustCompile(`\bt\.Skip(?:f|Now)?\s*\(|\b(?:it|test|describe)\.skip\s*\(|@Disabled\b|@Ignore\b|@pytest\.mark\.skip\b|@unittest\.skip\b|#\[ignore\b|\bXCTSkip\s*\(`)
 	allowRe    = regexp.MustCompile(`(?:catscoop|perf):allow\s+\S`)
 )
 
@@ -64,13 +64,29 @@ func IsAllowedLine(allowed map[int]bool, line int) bool {
 	return allowed[line] || allowed[line-1]
 }
 
+func isCommentLine(trimmed string) bool {
+	if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
+		return true
+	}
+	// Python comments start with `#`, but avoid stripping Rust attributes (`#[`, `#![`) or Swift directives (`#if`, `#else`, `#endif`, `#selector`).
+	if strings.HasPrefix(trimmed, "#") {
+		if len(trimmed) == 1 || trimmed[1] == ' ' || trimmed[1] == '\t' || trimmed[1] == '-' || trimmed[1] == '=' || trimmed[1] == '#' {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeLine(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
+	if isCommentLine(trimmed) {
 		return ""
 	}
 	s := strLitRe.ReplaceAllString(trimmed, "STR")
 	if idx := strings.Index(s, "//"); idx >= 0 {
+		s = s[:idx]
+	}
+	if idx := strings.Index(s, " #"); idx >= 0 {
 		s = s[:idx]
 	}
 	s = numLitRe.ReplaceAllString(s, "NUM")

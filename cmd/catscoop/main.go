@@ -89,7 +89,7 @@ func printUsage() {
   catscoop judge    [dir] [--against HEAD|main|<sha>] [--format text|json|markdown] [--allow-test-drop]
   catscoop targets  [dir] [--top 12] [--ci|--local] [--json]
   catscoop ratchet  [dir] [--init] | merge <base> <ours> <theirs> [-o out] | install-driver [dir]
-  catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java] [--json]
+  catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java|python|rust|swift] [--json]
   catscoop probe    run|verify [dir] [--stage all|local|ci] [--save] [--runs 2] [--strict] [--json]
   catscoop metric   push [dir] key=val [key2=val2...] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
   catscoop query    [dir] [--ci|--local] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
@@ -261,7 +261,7 @@ func runRatchet(args []string) error {
 func runHotspots(args []string) error {
 	fs := flag.NewFlagSet("hotspots", flag.ExitOnError)
 	top := fs.Int("top", 15, "max items per section")
-	langFilter := fs.String("lang", "all", "filter language: all|go|ts|java")
+	langFilter := fs.String("lang", "all", "filter language: all|go|ts|java|python|rust|swift")
 	asJSON := fs.Bool("json", false, "output JSON")
 	_ = parseFlexible(fs, args)
 	dir := "."

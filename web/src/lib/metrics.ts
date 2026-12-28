@@ -68,11 +68,19 @@ export function langDisplay(l: string): string {
       return "TS·Web";
     case "vue":
       return "Vue";
+    case "ets":
+      return "ArkTS";
     case "js":
     case "jsx":
       return "JS";
     case "java":
       return "Java";
+    case "python":
+      return "Python";
+    case "rust":
+      return "Rust";
+    case "swift":
+      return "Swift";
     default:
       return l.toUpperCase();
   }
@@ -85,11 +93,18 @@ export function langColor(l: string): string {
     case "ts":
     case "tsx":
     case "vue":
+    case "ets":
     case "js":
     case "jsx":
       return "var(--lang-ts)";
     case "java":
       return "var(--lang-java)";
+    case "python":
+      return "var(--lang-python)";
+    case "rust":
+      return "var(--lang-rust)";
+    case "swift":
+      return "var(--lang-swift)";
     default:
       return "var(--ink-2)";
   }

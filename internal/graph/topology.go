@@ -115,9 +115,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 	routeSet := map[string]bool{}
 	tableSet := map[string]bool{}
 
-	knownGoMods := map[string]bool{}
-	knownJavaMods := map[string]bool{}
-	knownTSFiles := map[string]*lang.FileIR{}
+	impIdx := buildImportIndex(files)
 	modLang := map[string]string{}
 	modFiles := map[string][]*lang.FileIR{}
 	modLOC := map[string]int{}
@@ -168,14 +166,6 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		}
 		modFiles[ir.Module] = append(modFiles[ir.Module], ir)
 		modLOC[ir.Module] += ir.LOC
-		switch cl {
-		case "go":
-			knownGoMods[ir.Module] = true
-		case "java":
-			knownJavaMods[ir.Module] = true
-		case "ts":
-			knownTSFiles[ir.Path] = ir
-		}
 	}
 	m.TotalLOC = m.BizLOC + m.TestLOC
 	if m.TotalLOC > 0 {
@@ -204,7 +194,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		}
 		seen := map[string]bool{}
 		for _, imp := range ir.Imports {
-			e := resolveImport(ir, imp, knownGoMods, knownJavaMods, knownTSFiles)
+			e := resolveImport(ir, imp, impIdx)
 			target := e.ToFile
 			if target == "" {
 				if e.ToMod == "" || e.ToMod == ir.Module {
@@ -256,8 +246,8 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 	}
 	longestChain := longestDAGChain(rawPairs)
 
-	javaMods := make([]string, 0, len(knownJavaMods))
-	for jm := range knownJavaMods {
+	javaMods := make([]string, 0, len(impIdx.javaMods))
+	for jm := range impIdx.javaMods {
 		javaMods = append(javaMods, jm)
 	}
 	sort.Strings(javaMods)
@@ -329,7 +319,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		inners = make(map[string]InnerTopology, len(modFiles))
 		for mod, flist := range modFiles {
 			l := modLang[mod]
-			it := buildInnerTopology(mod, l, flist, knownTSFiles)
+			it := buildInnerTopology(mod, l, flist, impIdx.tsFiles)
 			inners[mod] = it
 			if node := modNodesMap[mod]; node != nil {
 				if l == "ts" {

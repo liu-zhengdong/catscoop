@@ -1,6 +1,6 @@
 .PHONY: build build-web test test-cross run clean
 
-GRAMMAR_TAGS := grammar_subset grammar_subset_go grammar_subset_java grammar_subset_typescript grammar_subset_tsx
+GRAMMAR_TAGS := grammar_subset grammar_subset_go grammar_subset_java grammar_subset_typescript grammar_subset_tsx grammar_subset_python grammar_subset_rust grammar_subset_swift
 LDFLAGS := -s -w
 
 build-web:

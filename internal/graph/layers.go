@@ -142,6 +142,12 @@ func isAssemblyMod(mod, l string) bool {
 		return low == "web/src" || low == "src" || strings.HasSuffix(low, "/app") || strings.HasSuffix(low, "/pages")
 	case "java":
 		return strings.Contains(low, ".controller") || strings.HasSuffix(low, ".web") || strings.HasSuffix(low, ".api")
+	case "python":
+		return low == "root" || strings.HasSuffix(low, "/cli") || strings.HasSuffix(low, "/api") || strings.HasSuffix(low, "/server")
+	case "rust":
+		return low == "src" || strings.HasSuffix(low, "/src") || strings.HasPrefix(low, "cmd/")
+	case "swift":
+		return low == "app" || strings.HasSuffix(low, "/app")
 	}
 	return false
 }
@@ -164,6 +170,12 @@ func isFoundationMod(mod, l string) bool {
 	case "java":
 		for _, tok := range []string{".model", ".entity", ".domain", ".common", ".util", ".config", ".mapper", ".dao", ".repository", ".dto", ".vo"} {
 			if strings.Contains(low, tok) {
+				return true
+			}
+		}
+	case "python", "rust", "swift":
+		for _, suf := range []string{"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"} {
+			if low == strings.TrimPrefix(suf, "/") || strings.HasSuffix(low, suf) {
 				return true
 			}
 		}
@@ -244,11 +256,11 @@ func resolveTSImport(fromFile, spec string, knownFiles map[string]*lang.FileIR) 
 	switch ext {
 	case ".js", ".jsx", ".mjs", ".cjs":
 		stem := strings.TrimSuffix(base, ext)
-		candidates = append(candidates, stem+".ts", stem+".tsx", stem+".mts", stem+".cts", stem+".vue")
+		candidates = append(candidates, stem+".ts", stem+".tsx", stem+".mts", stem+".cts", stem+".vue", stem+".ets")
 	case "":
 		candidates = append(candidates,
-			base+".ts", base+".tsx", base+".vue", base+".js", base+".jsx", base+".mts", base+".cts",
-			base+"/index.ts", base+"/index.tsx", base+"/index.vue", base+"/index.js", base+"/index.jsx",
+			base+".ts", base+".tsx", base+".vue", base+".ets", base+".js", base+".jsx", base+".mts", base+".cts",
+			base+"/index.ts", base+"/index.tsx", base+"/index.vue", base+"/index.ets", base+"/index.js", base+"/index.jsx",
 		)
 	}
 	for _, c := range candidates {
@@ -321,28 +333,165 @@ type FileImportEdge struct {
 	IsTest    bool   `json:"isTest"`
 }
 
-// CollectFileImportEdges resolves Go, TS/React, and Java imports from already-parsed FileIRs.
-func CollectFileImportEdges(files map[string]*lang.FileIR) []FileImportEdge {
-	knownGoMods := map[string]bool{}
-	knownJavaMods := map[string]bool{}
-	knownTSFiles := map[string]*lang.FileIR{}
-	paths := make([]string, 0, len(files))
-	for p, ir := range files {
+// importIndex holds pre-indexed module/file lookups shared by BuildSnapshot and CollectFileImportEdges.
+type importIndex struct {
+	goMods    map[string]bool
+	javaMods  map[string]bool
+	tsFiles   map[string]*lang.FileIR
+	pyFiles   map[string]*lang.FileIR
+	rustMods  map[string]bool
+	swiftMods map[string]bool
+}
+
+func buildImportIndex(files map[string]*lang.FileIR) *importIndex {
+	idx := &importIndex{
+		goMods:    map[string]bool{},
+		javaMods:  map[string]bool{},
+		tsFiles:   map[string]*lang.FileIR{},
+		pyFiles:   map[string]*lang.FileIR{},
+		rustMods:  map[string]bool{},
+		swiftMods: map[string]bool{},
+	}
+	for _, ir := range files {
 		if ir == nil {
 			continue
 		}
-		paths = append(paths, p)
 		switch canonicalLang(ir.Lang) {
 		case "go":
 			if !ir.IsTest {
-				knownGoMods[ir.Module] = true
+				idx.goMods[ir.Module] = true
 			}
 		case "java":
 			if !ir.IsTest {
-				knownJavaMods[ir.Module] = true
+				idx.javaMods[ir.Module] = true
 			}
 		case "ts":
-			knownTSFiles[ir.Path] = ir
+			idx.tsFiles[ir.Path] = ir
+		case "python":
+			idx.pyFiles[ir.Path] = ir
+		case "rust":
+			if !ir.IsTest {
+				idx.rustMods[ir.Module] = true
+			}
+		case "swift":
+			if !ir.IsTest {
+				idx.swiftMods[ir.Module] = true
+			}
+		}
+	}
+	return idx
+}
+
+func resolvePythonImport(fromFile, spec string, knownPy map[string]*lang.FileIR) string {
+	if spec == "" {
+		return ""
+	}
+	tryBase := func(base string) string {
+		if base == "" || base == "." {
+			return ""
+		}
+		for _, cand := range []string{base + ".py", base + "/__init__.py"} {
+			if _, ok := knownPy[cand]; ok {
+				return cand
+			}
+		}
+		return ""
+	}
+	if strings.HasPrefix(spec, ".") {
+		dots := 0
+		for dots < len(spec) && spec[dots] == '.' {
+			dots++
+		}
+		dir := path.Dir(fromFile)
+		for i := 1; i < dots && dir != "." && dir != "/"; i++ {
+			dir = path.Dir(dir)
+		}
+		rest := strings.ReplaceAll(spec[dots:], ".", "/")
+		base := dir
+		if rest != "" {
+			if base == "." {
+				base = rest
+			} else {
+				base = path.Clean(path.Join(base, rest))
+			}
+		}
+		return tryBase(base)
+	}
+	rel := strings.ReplaceAll(spec, ".", "/")
+	if hit := tryBase(rel); hit != "" {
+		return hit
+	}
+	// Try resolving relative to ancestor directories (supports monorepo sub-apps & src/ layouts).
+	for dir := path.Dir(fromFile); dir != "." && dir != "/" && dir != ""; dir = path.Dir(dir) {
+		if hit := tryBase(path.Clean(path.Join(dir, rel))); hit != "" {
+			return hit
+		}
+	}
+	return ""
+}
+
+func resolveRustImportMod(fromFile, spec string, knownRustMods map[string]bool) string {
+	if spec == "" {
+		return ""
+	}
+	parts := strings.Split(spec, "::")
+	if len(parts) < 2 {
+		return ""
+	}
+	crateSrc := "src"
+	if idx := strings.Index(fromFile, "/src/"); idx >= 0 {
+		crateSrc = fromFile[:idx+4]
+	} else if !strings.HasPrefix(fromFile, "src/") {
+		crateSrc = path.Dir(fromFile)
+	}
+	switch parts[0] {
+	case "crate":
+		cand := path.Clean(path.Join(crateSrc, parts[1]))
+		if knownRustMods[cand] {
+			return cand
+		}
+		if knownRustMods[crateSrc] {
+			return crateSrc
+		}
+	case "super":
+		parent := path.Dir(path.Dir(fromFile))
+		if parent == "." || parent == "" {
+			return ""
+		}
+		cand := path.Clean(path.Join(parent, parts[1]))
+		if knownRustMods[cand] {
+			return cand
+		}
+		if knownRustMods[parent] {
+			return parent
+		}
+	}
+	return ""
+}
+
+func resolveSwiftImportMod(spec string, knownSwiftMods map[string]bool) string {
+	if spec == "" {
+		return ""
+	}
+	if knownSwiftMods[spec] {
+		return spec
+	}
+	suffix := "/" + spec
+	for mod := range knownSwiftMods {
+		if strings.HasSuffix(mod, suffix) {
+			return mod
+		}
+	}
+	return ""
+}
+
+// CollectFileImportEdges resolves all supported language imports from already-parsed FileIRs.
+func CollectFileImportEdges(files map[string]*lang.FileIR) []FileImportEdge {
+	idx := buildImportIndex(files)
+	paths := make([]string, 0, len(files))
+	for p, ir := range files {
+		if ir != nil {
+			paths = append(paths, p)
 		}
 	}
 	sort.Strings(paths)
@@ -351,30 +500,38 @@ func CollectFileImportEdges(files map[string]*lang.FileIR) []FileImportEdge {
 	for _, p := range paths {
 		ir := files[p]
 		for _, imp := range ir.Imports {
-			edges = append(edges, resolveImport(ir, imp, knownGoMods, knownJavaMods, knownTSFiles))
+			edges = append(edges, resolveImport(ir, imp, idx))
 		}
 	}
 	return edges
 }
 
-func resolveImport(ir *lang.FileIR, imp lang.ImportRef, goMods, javaMods map[string]bool, tsFiles map[string]*lang.FileIR) FileImportEdge {
+func resolveImport(ir *lang.FileIR, imp lang.ImportRef, idx *importIndex) FileImportEdge {
 	e := FileImportEdge{FromFile: ir.Path, FromMod: ir.Module, Lang: canonicalLang(ir.Lang), RawImport: imp.Spec, Line: imp.Line, IsTest: ir.IsTest}
 	switch e.Lang {
 	case "go":
-		e.ToMod = resolveGoImportMod(imp.Spec, goMods)
+		e.ToMod = resolveGoImportMod(imp.Spec, idx.goMods)
 	case "ts":
-		if target := resolveTSImport(ir.Path, imp.Spec, tsFiles); target != "" && target != ir.Path {
-			e.ToFile, e.ToMod = target, tsFiles[target].Module
+		if target := resolveTSImport(ir.Path, imp.Spec, idx.tsFiles); target != "" && target != ir.Path {
+			e.ToFile, e.ToMod = target, idx.tsFiles[target].Module
 		}
 	case "java":
 		pkg := imp.Spec
-		if idx := strings.LastIndex(pkg, "."); idx > 0 {
-			pkg = pkg[:idx]
+		if i := strings.LastIndex(pkg, "."); i > 0 {
+			pkg = pkg[:i]
 		}
 		pkg = strings.TrimSuffix(pkg, ".impl")
-		if javaMods[pkg] {
+		if idx.javaMods[pkg] {
 			e.ToMod = pkg
 		}
+	case "python":
+		if target := resolvePythonImport(ir.Path, imp.Spec, idx.pyFiles); target != "" && target != ir.Path {
+			e.ToFile, e.ToMod = target, idx.pyFiles[target].Module
+		}
+	case "rust":
+		e.ToMod = resolveRustImportMod(ir.Path, imp.Spec, idx.rustMods)
+	case "swift":
+		e.ToMod = resolveSwiftImportMod(imp.Spec, idx.swiftMods)
 	}
 	return e
 }
