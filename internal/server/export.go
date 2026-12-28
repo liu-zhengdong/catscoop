@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -344,7 +345,8 @@ func applySingleRepoSiteBrand(absOut string, repo, pub store.RepoRecord, writeFi
 		}
 	}
 	title := strings.TrimSpace(pub.BrandTitle)
-	if title == "" {
+	iconURL := strings.TrimSpace(pub.IconURL)
+	if title == "" && iconURL == "" {
 		return
 	}
 	idxPath := filepath.Join(absOut, "index.html")
@@ -352,11 +354,27 @@ func applySingleRepoSiteBrand(absOut string, repo, pub store.RepoRecord, writeFi
 	if err != nil {
 		return
 	}
-	html := string(raw)
-	if s := strings.Index(html, "<title>"); s >= 0 {
-		if e := strings.Index(html[s:], "</title>"); e >= 0 {
-			html = html[:s] + "<title>" + title + " · " + pub.Name + "</title>" + html[s+e+len("</title>"):]
-			_ = os.WriteFile(idxPath, []byte(html), 0o644)
+	doc := string(raw)
+	if title != "" {
+		fullTitle := html.EscapeString(title + " · " + pub.Name)
+		if s := strings.Index(doc, "<title>"); s >= 0 {
+			if e := strings.Index(doc[s:], "</title>"); e >= 0 {
+				doc = doc[:s] + "<title>" + fullTitle + "</title>" + doc[s+e+len("</title>"):]
+			}
+		}
+		if s := strings.Index(doc, `<meta property="og:title" content="`); s >= 0 {
+			prefix := s + len(`<meta property="og:title" content="`)
+			if e := strings.Index(doc[prefix:], `"`); e >= 0 {
+				doc = doc[:prefix] + fullTitle + doc[prefix+e:]
+			}
 		}
 	}
+	if iconURL != "" {
+		escIcon := html.EscapeString(iconURL)
+		doc = strings.Replace(doc, `<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />`, `<link rel="icon" href="`+escIcon+`" />`, 1)
+		doc = strings.Replace(doc, `<link rel="icon" href="./favicon.ico" sizes="any" />`, "", 1)
+		doc = strings.Replace(doc, `href="./apple-touch-icon.png"`, `href="`+escIcon+`"`, 1)
+		doc = strings.Replace(doc, `content="./icon-192.png"`, `content="`+escIcon+`"`, 1)
+	}
+	_ = os.WriteFile(idxPath, []byte(doc), 0o644)
 }

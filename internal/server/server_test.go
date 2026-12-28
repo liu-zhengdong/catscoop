@@ -370,6 +370,15 @@ func TestExportStaticSiteSlicedOutput(t *testing.T) {
 		t.Skip("webdist/index.html not built")
 	}
 	repoDir := initTempGitRepo(t)
+	if err := os.MkdirAll(filepath.Join(repoDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "assets", "icon.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, engine.DefaultSpecFile), []byte(`{"version":1,"brand":{"title":"自定义看板","icon":"assets/icon.png"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -389,10 +398,15 @@ func TestExportStaticSiteSlicedOutput(t *testing.T) {
 	if len(exp.Repos) != 1 || exp.Repos[0].CommitCount != 2 {
 		t.Fatalf("unexpected export stats: %+v", exp)
 	}
-	// Verify sliced JSON structure & static flag injection + path redaction
+	// Verify sliced JSON structure, static flag injection, single-repo brand favicon/title & path redaction
 	idxBytes, err := os.ReadFile(filepath.Join(outDir, "index.html"))
-	if err != nil || !strings.Contains(string(idxBytes), "__CATSCOOP_STATIC__=true") {
-		t.Fatalf("index.html missing static flag injection")
+	idxHTML := string(idxBytes)
+	wantIconHref := `href="./data/` + stats.RepoID + `/icon.png"`
+	if err != nil || !strings.Contains(idxHTML, "__CATSCOOP_STATIC__=true") ||
+		!strings.Contains(idxHTML, "<title>自定义看板 · demo-repo</title>") ||
+		!strings.Contains(idxHTML, wantIconHref) ||
+		strings.Contains(idxHTML, `href="./favicon.ico"`) {
+		t.Fatalf("index.html brand/static rewrite mismatch:\n%s", idxHTML)
 	}
 	reposBytes, err := os.ReadFile(filepath.Join(outDir, "data", "repos.json"))
 	if err != nil || strings.Contains(string(reposBytes), repoDir) {
