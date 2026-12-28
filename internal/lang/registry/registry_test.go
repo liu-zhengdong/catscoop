@@ -291,3 +291,98 @@ public class CleanBatchService {
 		t.Errorf("expected exactly 1 java/loop-dao-call (nested loop only), got %d: %+v", daoHits, irAnti.Findings)
 	}
 }
+
+func TestVueSFCAndJSAndI18nDupFilter(t *testing.T) {
+	vueLeaky := []byte(`<template>
+  <!-- <script>const fake = 1</script> -->
+  <div>
+    <template v-if="ready"><span>ok</span></template>
+  </div>
+</template>
+<script lang="ts">
+export const META = { name: "ChatPanel" }
+</script>
+<script setup lang="ts">
+import { ref, onMounted } from "vue"
+import ChildCard from "./ChildCard.vue"
+import { useChatStore } from "@/stores/chat"
+
+const count = ref(0)
+onMounted(() => {
+  window.addEventListener("resize", () => {
+    if (count.value > 0) count.value++
+  })
+})
+</script>
+<style scoped>.box { color: red; }</style>
+`)
+	ir, ok := registry.Analyze("src/modules/chat/views/ChatPanel.vue", vueLeaky)
+	if !ok || ir.Lang != "vue" {
+		t.Fatalf("expected vue detection, got ok=%v lang=%q", ok, ir.Lang)
+	}
+	if ir.ParseError != "" {
+		t.Fatalf("unexpected vue parse error: %s", ir.ParseError)
+	}
+	if len(ir.Imports) != 3 {
+		t.Errorf("expected 3 imports from dual script blocks, got %+v", ir.Imports)
+	}
+	if ir.HookStates != 1 || ir.HookEffects != 1 {
+		t.Errorf("expected 1 vue state and 1 vue effect, got states=%d effects=%d", ir.HookStates, ir.HookEffects)
+	}
+	if ir.Branches < 1 {
+		t.Errorf("expected >=1 branch inside script setup, got %d", ir.Branches)
+	}
+	foundLeak := false
+	for _, f := range ir.Findings {
+		if f.Rule == "vue/lifecycle-no-cleanup" {
+			foundLeak = true
+			if f.Line != 16 {
+				t.Errorf("expected exact 1-based line 16 for onMounted, got %d", f.Line)
+			}
+		}
+	}
+	if !foundLeak {
+		t.Errorf("expected vue/lifecycle-no-cleanup finding, got %+v", ir.Findings)
+	}
+
+	// Anti-FP: component with onUnmounted must NOT trigger vue/lifecycle-no-cleanup
+	vueClean := []byte(`<template><div/></template>
+<script setup lang="ts">
+import { onMounted, onUnmounted } from "vue"
+const onResize = () => {}
+onMounted(() => {
+  window.addEventListener("resize", onResize)
+})
+onUnmounted(() => {
+  window.removeEventListener("resize", onResize)
+})
+</script>
+`)
+	irClean, ok := registry.Analyze("src/modules/chat/views/CleanPanel.vue", vueClean)
+	if !ok || hasRule(irClean.Findings, "vue/lifecycle-no-cleanup") {
+		t.Errorf("component with onUnmounted must not report vue/lifecycle-no-cleanup: %+v", irClean.Findings)
+	}
+
+	// JS / JSX support & minified bundle exclusion
+	if l := registry.DetectLanguage("scripts/helper.js"); l != "js" {
+		t.Errorf("expected js detection, got %q", l)
+	}
+	if l := registry.DetectLanguage("web/src/Legacy.jsx"); l != "jsx" {
+		t.Errorf("expected jsx detection, got %q", l)
+	}
+	if l := registry.DetectLanguage("web/public/vendor.min.js"); l != "" {
+		t.Errorf("minified js must be ignored, got %q", l)
+	}
+
+	// Locale dictionaries must skip duplication fingerprints
+	i18nSrc := []byte("export default {\n" +
+		"  a: 'hello',\n  b: 'world',\n  c: 'foo',\n  d: 'bar',\n  e: 'baz',\n  f: 'qux',\n" +
+		"  g: '1',\n  h: '2',\n  i: '3',\n  j: '4',\n  k: '5',\n  l: '6',\n  m: '7',\n}\n")
+	irI18n, ok := registry.Analyze("src/shared/i18n/en-us.ts", i18nSrc)
+	if !ok {
+		t.Fatal("expected i18n ts file to be analyzed")
+	}
+	if irI18n.Dup != nil {
+		t.Errorf("expected locale dictionary to skip dup fingerprint, got %+v", irI18n.Dup)
+	}
+}

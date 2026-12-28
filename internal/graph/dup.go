@@ -251,10 +251,7 @@ func (dt *DuplicationTracker) TopPairs(limit int) []DupPair {
 		if sim > 100 {
 			sim = 100
 		}
-		langLabel := stA.lang
-		if langLabel == "tsx" {
-			langLabel = "ts"
-		}
+		langLabel := lang.CanonicalLang(stA.lang)
 		pairs = append(pairs, DupPair{
 			FileA:       k.a,
 			FileB:       k.b,

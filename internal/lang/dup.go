@@ -94,6 +94,16 @@ func hash64(s string) uint64 {
 	return (uint64(h1) << 32) | uint64(h2)
 }
 
+func IsLocaleDataPath(relPath string) bool {
+	norm := "/" + strings.ToLower(strings.ReplaceAll(relPath, "\\", "/"))
+	for _, seg := range []string{"/i18n/", "/locales/", "/locale/"} {
+		if strings.Contains(norm, seg) {
+			return true
+		}
+	}
+	return false
+}
+
 func ExtractDupFingerprint(src []byte) *DupFingerprint {
 	type normLine struct {
 		text string

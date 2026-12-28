@@ -35,22 +35,32 @@ func ShouldIgnorePath(relPath string) bool {
 	return false
 }
 
-// DetectLanguage returns canonical language id ("go"|"ts"|"tsx"|"java") or "".
+// DetectLanguage returns canonical language id ("go"|"ts"|"tsx"|"js"|"jsx"|"vue"|"java") or "".
 func DetectLanguage(relPath string) string {
 	norm := strings.ReplaceAll(relPath, "\\", "/")
 	if ShouldIgnorePath(norm) {
 		return ""
 	}
+	low := strings.ToLower(norm)
 	switch strings.ToLower(path.Ext(norm)) {
 	case ".go":
 		return "go"
 	case ".ts", ".mts", ".cts":
-		if strings.HasSuffix(strings.ToLower(norm), ".d.ts") {
+		if strings.HasSuffix(low, ".d.ts") {
 			return ""
 		}
 		return "ts"
 	case ".tsx":
 		return "tsx"
+	case ".js", ".mjs", ".cjs":
+		if strings.HasSuffix(low, ".min.js") || strings.HasSuffix(low, ".bundle.js") {
+			return ""
+		}
+		return "js"
+	case ".jsx":
+		return "jsx"
+	case ".vue":
+		return "vue"
 	case ".java":
 		return "java"
 	default:
@@ -91,6 +101,12 @@ func Analyze(relPath string, src []byte) (lang.FileIR, bool) {
 		return tsreact.Analyze(norm, src, false, isTest), true
 	case "tsx":
 		return tsreact.Analyze(norm, src, true, isTest), true
+	case "js":
+		return tsreact.AnalyzeWithTag(norm, src, "js", false, isTest), true
+	case "jsx":
+		return tsreact.AnalyzeWithTag(norm, src, "jsx", true, isTest), true
+	case "vue":
+		return tsreact.AnalyzeVue(norm, src, isTest), true
 	case "java":
 		return java.Analyze(norm, src, isTest), true
 	default:

@@ -427,10 +427,7 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 		if langFilter == "" || langFilter == "all" {
 			return true
 		}
-		if l == "tsx" {
-			l = "ts"
-		}
-		return strings.ToLower(l) == langFilter
+		return strings.ToLower(lang.CanonicalLang(l)) == langFilter
 	}
 
 	switch tab {

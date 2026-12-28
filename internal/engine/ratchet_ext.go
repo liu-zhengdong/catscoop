@@ -3,6 +3,8 @@ package engine
 import (
 	"fmt"
 	"math"
+
+	"github.com/liu-zhengdong/catscoop/internal/lang"
 )
 
 func countGoSerialTestFindings(scan *WorkspaceScan) int {
@@ -71,7 +73,7 @@ func evaluateExtendedRatchets(scan *WorkspaceScan, r *Ratchet, res *GateResult) 
 		buf := lim.StateBuffer
 		seen := map[string]bool{}
 		for _, f := range scan.Files {
-			if f.IsTest || (f.Lang != "ts" && f.Lang != "tsx") {
+			if f.IsTest || lang.CanonicalLang(f.Lang) != "ts" {
 				continue
 			}
 			st := f.HookStates + f.HookRefs

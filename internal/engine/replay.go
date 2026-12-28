@@ -356,10 +356,7 @@ func sortFixHotspots(fileChurn map[string]*fileChurnStat, curFiles map[string]*l
 		if ir == nil || ir.IsTest {
 			continue
 		}
-		l := ir.Lang
-		if l == "tsx" {
-			l = "ts"
-		}
+		l := lang.CanonicalLang(ir.Lang)
 		out = append(out, FixHotspot{
 			Path: p, Lang: l, FixCount: fc.fixCount, ReworkCount: fc.reworkCount, TotalCount: fc.totalCount, LOC: ir.LOC,
 		})

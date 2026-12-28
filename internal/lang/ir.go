@@ -2,7 +2,18 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 6
+const AnalyzerVersion = 7
+
+// CanonicalLang collapses frontend JS/TS/TSX/Vue dialects into the shared "ts"
+// module-graph family so cross-file imports (.ts <-> .vue <-> .js) unify cleanly.
+func CanonicalLang(l string) string {
+	switch l {
+	case "ts", "tsx", "js", "jsx", "vue":
+		return "ts"
+	default:
+		return l
+	}
+}
 
 type Severity string
 

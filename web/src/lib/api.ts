@@ -109,7 +109,11 @@ function filterStaticHotspots<T>(
   const rp = (params.rulePrefix || "").toLowerCase();
   const pp = (params.pathPrefix || "").toLowerCase();
   const q = (params.q || "").toLowerCase();
-  const matchLang = (l: string) => !lf || lf === "all" || (l === "tsx" ? "ts" : l).toLowerCase() === lf;
+  const canonLang = (l: string) => {
+    const low = l.toLowerCase();
+    return low === "tsx" || low === "vue" || low === "js" || low === "jsx" ? "ts" : low;
+  };
+  const matchLang = (l: string) => !lf || lf === "all" || canonLang(l) === lf;
 
   let filtered: unknown[] = [];
   if (params.tab === "findings") {

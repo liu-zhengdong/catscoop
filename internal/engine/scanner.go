@@ -260,10 +260,7 @@ func buildHeadArtifacts(files map[string]*lang.FileIR) ([]HotspotItem, []Monolit
 		if ir.IsTest {
 			continue
 		}
-		l := ir.Lang
-		if l == "tsx" {
-			l = "ts"
-		}
+		l := lang.CanonicalLang(ir.Lang)
 		monoliths = append(monoliths, MonolithItem{
 			Path: ir.Path, Lang: l, Module: ir.Module, LOC: ir.LOC, Bytes: ir.Bytes,
 		})

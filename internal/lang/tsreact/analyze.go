@@ -120,19 +120,48 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 	if isTSX {
 		langTag = "tsx"
 	}
+	return AnalyzeWithTag(relPath, src, langTag, isTSX, isTest)
+}
+
+func AnalyzeVue(relPath string, src []byte, isTest bool) lang.FileIR {
+	scriptSrc, isTSX, hasScript := ExtractVueScripts(src)
+	if !hasScript {
+		ir := lang.FileIR{
+			Path:   relPath,
+			Lang:   "vue",
+			Module: ModuleOf(relPath),
+			IsTest: isTest,
+			LOC:    lang.CountLOC(src),
+			Bytes:  len(src),
+		}
+		ir.DebtMarkers, ir.TestSkips = lang.CountDebtMarkers(src, isTest)
+		if !isTest && !lang.IsLocaleDataPath(relPath) {
+			ir.Dup = lang.ExtractDupFingerprint(src)
+		}
+		return ir
+	}
+	return analyzeSource(relPath, src, scriptSrc, "vue", isTSX, isTest)
+}
+
+func AnalyzeWithTag(relPath string, src []byte, langTag string, isTSX bool, isTest bool) lang.FileIR {
+	return analyzeSource(relPath, src, src, langTag, isTSX, isTest)
+}
+
+func analyzeSource(relPath string, fullSrc []byte, parseSrc []byte, langTag string, isTSX bool, isTest bool) lang.FileIR {
 	ir := lang.FileIR{
 		Path:   relPath,
 		Lang:   langTag,
 		Module: ModuleOf(relPath),
 		IsTest: isTest,
-		LOC:    lang.CountLOC(src),
-		Bytes:  len(src),
+		LOC:    lang.CountLOC(fullSrc),
+		Bytes:  len(fullSrc),
 	}
-	ir.DebtMarkers, ir.TestSkips = lang.CountDebtMarkers(src, isTest)
-	if !isTest {
-		ir.Dup = lang.ExtractDupFingerprint(src)
+	ir.DebtMarkers, ir.TestSkips = lang.CountDebtMarkers(fullSrc, isTest)
+	if !isTest && !lang.IsLocaleDataPath(relPath) {
+		ir.Dup = lang.ExtractDupFingerprint(fullSrc)
 	}
 
+	src := parseSrc
 	pp := getPool(isTSX)
 	l := pp.Language()
 	tree, err := pp.ParseStrict(src)
@@ -150,12 +179,30 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 		ir.ParseError = "syntax error in AST"
 	}
 
-	allowed := lang.AllowLines(src)
+	allowed := lang.AllowLines(fullSrc)
 	hookAliases := map[string]string{
 		"useState":  "states",
 		"useRef":    "refs",
 		"useEffect": "effects",
 	}
+	vueHookKinds := map[string]string{
+		"ref":             "vue-state",
+		"shallowRef":      "vue-state",
+		"reactive":        "vue-state",
+		"shallowReactive": "vue-state",
+		"computed":        "vue-state",
+		"watch":           "vue-effect",
+		"watchEffect":     "vue-effect",
+		"onMounted":       "vue-mounted",
+	}
+	isVueFile := langTag == "vue"
+	hasVueCleanup := false
+	type vueLeakCand struct {
+		ln     int
+		symbol string
+		sig    string
+	}
+	var vueLeakCands []vueLeakCand
 	importIndex := map[string]int{}
 	addImport := func(spec string, runtime bool, n *gts.Node) {
 		if spec == "" {
@@ -182,6 +229,9 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 			srcN := n.ChildByFieldName("source", l)
 			if srcN != nil {
 				spec := unquote(srcN.Text(src))
+				if spec == "vue" || strings.HasPrefix(spec, "@vue/") {
+					isVueFile = true
+				}
 				isTypeOnly := false
 				hasRuntime := false
 				for i := 0; i < n.ChildCount(); i++ {
@@ -215,6 +265,9 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 										if nameN != nil && aliasN != nil {
 											if kind, ok := hookAliases[nameN.Text(src)]; ok {
 												hookAliases[aliasN.Text(src)] = kind
+											}
+											if kind, ok := vueHookKinds[nameN.Text(src)]; ok {
+												vueHookKinds[aliasN.Text(src)] = kind
 											}
 										}
 									}
@@ -341,6 +394,13 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 					if isTest && (fn.Text(src) == "it" || fn.Text(src) == "test" || fn.Text(src) == "it.only" || fn.Text(src) == "test.only") {
 						ir.TestCases++
 					}
+					if isVueFile {
+						switch short {
+						case "onUnmounted", "onBeforeUnmount", "onScopeDispose",
+							"removeEventListener", "clearInterval", "disconnect", "unsubscribe":
+							hasVueCleanup = true
+						}
+					}
 					if kind, ok := hookAliases[short]; ok {
 						switch kind {
 						case "states":
@@ -373,6 +433,32 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 								}
 							}
 						}
+					} else if isVueFile {
+						if vkind, ok := vueHookKinds[short]; ok {
+							switch vkind {
+							case "vue-state":
+								ir.HookStates++
+							case "vue-effect":
+								ir.HookEffects++
+							case "vue-mounted":
+								ir.HookEffects++
+								ln := int(n.StartPoint().Row) + 1
+								if !isTest && !lang.IsAllowedLine(allowed, ln) {
+									args := n.ChildByFieldName("arguments", l)
+									if args != nil && args.NamedChildCount() > 0 {
+										cb := args.NamedChild(0)
+										if cb.Type(l) == "arrow_function" || cb.Type(l) == "function_expression" {
+											body := cb.ChildByFieldName("body", l)
+											if body != nil && body.Type(l) == "statement_block" {
+												if sig := findLeakSignal(body); sig != "" {
+													vueLeakCands = append(vueLeakCands, vueLeakCand{ln: ln, symbol: short, sig: sig})
+												}
+											}
+										}
+									}
+								}
+							}
+						}
 					}
 				}
 			}
@@ -386,16 +472,41 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 	if isTest {
 		return ir
 	}
+	if !hasVueCleanup {
+		for _, c := range vueLeakCands {
+			ir.Findings = append(ir.Findings, lang.Finding{
+				Rule:     "vue/lifecycle-no-cleanup",
+				Severity: lang.SeverityHard,
+				Lang:     langTag,
+				File:     relPath,
+				Line:     c.ln,
+				Symbol:   c.symbol,
+				Detail:   fmt.Sprintf("%s 注册了 %s 但同文件未见 onUnmounted/清理调用，存在监听/订阅泄漏风险", c.symbol, c.sig),
+			})
+		}
+	}
 	if totalStates := ir.HookStates + ir.HookRefs; totalStates >= 25 {
-		ir.Findings = append(ir.Findings, lang.Finding{
-			Rule:     "react/state-overload",
-			Severity: lang.SeverityWarn,
-			Lang:     langTag,
-			File:     relPath,
-			Line:     1,
-			Symbol:   path.Base(relPath),
-			Detail:   fmt.Sprintf("组件/Hook 含 %d 个状态钩子（%d useState + %d useRef），建议拆子组件或自定义 Hook", totalStates, ir.HookStates, ir.HookRefs),
-		})
+		if isVueFile {
+			ir.Findings = append(ir.Findings, lang.Finding{
+				Rule:     "vue/state-overload",
+				Severity: lang.SeverityWarn,
+				Lang:     langTag,
+				File:     relPath,
+				Line:     1,
+				Symbol:   path.Base(relPath),
+				Detail:   fmt.Sprintf("Vue 组件/Composable 含 %d 个响应式状态（ref/reactive/computed），建议拆子组件或 composable", totalStates),
+			})
+		} else {
+			ir.Findings = append(ir.Findings, lang.Finding{
+				Rule:     "react/state-overload",
+				Severity: lang.SeverityWarn,
+				Lang:     langTag,
+				File:     relPath,
+				Line:     1,
+				Symbol:   path.Base(relPath),
+				Detail:   fmt.Sprintf("组件/Hook 含 %d 个状态钩子（%d useState + %d useRef），建议拆子组件或自定义 Hook", totalStates, ir.HookStates, ir.HookRefs),
+			})
+		}
 	}
 	if starExports >= 3 && !lang.IsAllowedLine(allowed, 1) {
 		ir.Findings = append(ir.Findings, lang.Finding{

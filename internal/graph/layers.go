@@ -230,12 +230,12 @@ func resolveTSImport(fromFile, spec string, knownFiles map[string]*lang.FileIR) 
 	var base string
 	if strings.HasPrefix(spec, ".") {
 		base = path.Clean(path.Join(path.Dir(fromFile), spec))
-	} else if strings.HasPrefix(spec, "@/") {
+	} else if strings.HasPrefix(spec, "@/") || strings.HasPrefix(spec, "~/") {
 		srcRoot := "src"
 		if idx := strings.Index(fromFile, "/src/"); idx >= 0 {
 			srcRoot = fromFile[:idx+4]
 		}
-		base = path.Clean(path.Join(srcRoot, strings.TrimPrefix(spec, "@/")))
+		base = path.Clean(path.Join(srcRoot, spec[2:]))
 	} else {
 		return ""
 	}
@@ -244,9 +244,12 @@ func resolveTSImport(fromFile, spec string, knownFiles map[string]*lang.FileIR) 
 	switch ext {
 	case ".js", ".jsx", ".mjs", ".cjs":
 		stem := strings.TrimSuffix(base, ext)
-		candidates = append(candidates, stem+".ts", stem+".tsx", stem+".mts", stem+".cts")
+		candidates = append(candidates, stem+".ts", stem+".tsx", stem+".mts", stem+".cts", stem+".vue")
 	case "":
-		candidates = append(candidates, base+".ts", base+".tsx", base+".mts", base+".cts", base+"/index.ts", base+"/index.tsx")
+		candidates = append(candidates,
+			base+".ts", base+".tsx", base+".vue", base+".js", base+".jsx", base+".mts", base+".cts",
+			base+"/index.ts", base+"/index.tsx", base+"/index.vue", base+"/index.js", base+"/index.jsx",
+		)
 	}
 	for _, c := range candidates {
 		if _, ok := knownFiles[c]; ok {
@@ -303,10 +306,7 @@ func commonJavaPrefix(mods []string) string {
 }
 
 func canonicalLang(l string) string {
-	if l == "tsx" {
-		return "ts"
-	}
-	return l
+	return lang.CanonicalLang(l)
 }
 
 // FileImportEdge is a resolved or raw import edge extracted from FileIR for topology and dep_guard rules.

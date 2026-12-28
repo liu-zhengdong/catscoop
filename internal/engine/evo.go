@@ -84,10 +84,7 @@ func buildSubsystemGrowth(baseModLOC map[string]int, curFiles map[string]*lang.F
 		if ir.IsTest {
 			continue
 		}
-		l := ir.Lang
-		if l == "tsx" {
-			l = "ts"
-		}
+		l := lang.CanonicalLang(ir.Lang)
 		curModLOC[ir.Module] += ir.LOC
 		curModFiles[ir.Module]++
 		curModLang[ir.Module] = l
@@ -209,10 +206,7 @@ func buildEvoReport(
 	type rk struct{ rule, sev, lang string }
 	ruleCounts := map[rk]int{}
 	for _, f := range findings {
-		l := f.Lang
-		if l == "tsx" {
-			l = "ts"
-		}
+		l := lang.CanonicalLang(f.Lang)
 		ruleCounts[rk{f.Rule, string(f.Severity), l}]++
 	}
 	for k, c := range ruleCounts {

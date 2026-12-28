@@ -65,7 +65,12 @@ export function langDisplay(l: string): string {
       return "Go";
     case "ts":
     case "tsx":
-      return "TS·React";
+      return "TS·Web";
+    case "vue":
+      return "Vue";
+    case "js":
+    case "jsx":
+      return "JS";
     case "java":
       return "Java";
     default:
@@ -79,6 +84,9 @@ export function langColor(l: string): string {
       return "var(--lang-go)";
     case "ts":
     case "tsx":
+    case "vue":
+    case "js":
+    case "jsx":
       return "var(--lang-ts)";
     case "java":
       return "var(--lang-java)";

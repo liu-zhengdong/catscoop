@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/liu-zhengdong/catscoop/internal/engine"
+	"github.com/liu-zhengdong/catscoop/internal/lang"
 	"github.com/liu-zhengdong/catscoop/internal/server"
 	"github.com/liu-zhengdong/catscoop/internal/store"
 )
@@ -277,10 +278,7 @@ func runHotspots(args []string) error {
 		if lf == "" || lf == "all" {
 			return true
 		}
-		if l == "tsx" {
-			l = "ts"
-		}
-		return l == lf
+		return lang.CanonicalLang(l) == lf
 	}
 
 	var findings []any
