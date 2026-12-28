@@ -27,6 +27,10 @@ type RepoRecord struct {
 	UpdatedAt     int64           `json:"updatedAt"`
 	ScanStatus    string          `json:"scanStatus"`
 	ScanError     string          `json:"scanError,omitempty"`
+	BrandTitle    string          `json:"brandTitle,omitempty"`
+	IconPath      string          `json:"-"`
+	IconURL       string          `json:"iconUrl,omitempty"`
+	RepoURL       string          `json:"repoUrl,omitempty"`
 }
 
 type CommitRow struct {
@@ -273,6 +277,9 @@ CREATE INDEX IF NOT EXISTS idx_custom_metrics_repo_sha ON custom_metrics(repo_id
 	for _, alter := range []string{
 		`ALTER TABLE repo_snapshots ADD COLUMN subsystems_json BLOB NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE repo_snapshots ADD COLUMN evo_json BLOB NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE repos ADD COLUMN brand_title TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE repos ADD COLUMN icon_path TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE repos ADD COLUMN repo_url TEXT NOT NULL DEFAULT ''`,
 	} {
 		_, _ = db.Exec(alter)
 	}
@@ -293,8 +300,8 @@ func (s *Store) UpsertRepo(r RepoRecord) error {
 		r.ScanStatus = "idle"
 	}
 	_, err := s.db.Exec(`
-INSERT INTO repos (id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO repos (id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error, brand_title, icon_path, repo_url)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name=excluded.name,
 	path=excluded.path,
@@ -306,8 +313,11 @@ ON CONFLICT(id) DO UPDATE SET
 	sparkline_json=excluded.sparkline_json,
 	updated_at=excluded.updated_at,
 	scan_status=excluded.scan_status,
-	scan_error=excluded.scan_error`,
-		r.ID, r.Name, r.Path, r.DefaultBranch, string(langsB), r.HeadSHA, r.CommitCount, latest, string(sparkB), r.UpdatedAt, r.ScanStatus, r.ScanError)
+	scan_error=excluded.scan_error,
+	brand_title=CASE WHEN excluded.brand_title!='' THEN excluded.brand_title ELSE repos.brand_title END,
+	icon_path=CASE WHEN excluded.icon_path!='' THEN excluded.icon_path ELSE repos.icon_path END,
+	repo_url=CASE WHEN excluded.repo_url!='' THEN excluded.repo_url ELSE repos.repo_url END`,
+		r.ID, r.Name, r.Path, r.DefaultBranch, string(langsB), r.HeadSHA, r.CommitCount, latest, string(sparkB), r.UpdatedAt, r.ScanStatus, r.ScanError, r.BrandTitle, r.IconPath, r.RepoURL)
 	return err
 }
 
@@ -318,7 +328,7 @@ func (s *Store) SetRepoScanStatus(repoID, status, errMsg string) error {
 }
 
 func (s *Store) ListRepos() ([]RepoRecord, error) {
-	rows, err := s.db.Query(`SELECT id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error FROM repos ORDER BY updated_at DESC, name ASC`)
+	rows, err := s.db.Query(`SELECT id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error, brand_title, icon_path, repo_url FROM repos ORDER BY updated_at DESC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +337,7 @@ func (s *Store) ListRepos() ([]RepoRecord, error) {
 	for rows.Next() {
 		var r RepoRecord
 		var langsStr, latestStr, sparkStr string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Path, &r.DefaultBranch, &langsStr, &r.HeadSHA, &r.CommitCount, &latestStr, &sparkStr, &r.UpdatedAt, &r.ScanStatus, &r.ScanError); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Path, &r.DefaultBranch, &langsStr, &r.HeadSHA, &r.CommitCount, &latestStr, &sparkStr, &r.UpdatedAt, &r.ScanStatus, &r.ScanError, &r.BrandTitle, &r.IconPath, &r.RepoURL); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(langsStr), &r.Langs)
@@ -341,8 +351,8 @@ func (s *Store) ListRepos() ([]RepoRecord, error) {
 func (s *Store) GetRepo(id string) (*RepoRecord, error) {
 	var r RepoRecord
 	var langsStr, latestStr, sparkStr string
-	err := s.db.QueryRow(`SELECT id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error FROM repos WHERE id=?`, id).
-		Scan(&r.ID, &r.Name, &r.Path, &r.DefaultBranch, &langsStr, &r.HeadSHA, &r.CommitCount, &latestStr, &sparkStr, &r.UpdatedAt, &r.ScanStatus, &r.ScanError)
+	err := s.db.QueryRow(`SELECT id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error, brand_title, icon_path, repo_url FROM repos WHERE id=?`, id).
+		Scan(&r.ID, &r.Name, &r.Path, &r.DefaultBranch, &langsStr, &r.HeadSHA, &r.CommitCount, &latestStr, &sparkStr, &r.UpdatedAt, &r.ScanStatus, &r.ScanError, &r.BrandTitle, &r.IconPath, &r.RepoURL)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -477,8 +487,8 @@ func (s *Store) SaveScanResult(repo RepoRecord, commits []CommitRow, snap RepoSn
 		latest = "{}"
 	}
 	if _, err := tx.Exec(`
-INSERT INTO repos (id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO repos (id, name, path, default_branch, langs_json, head_sha, commit_count, latest_json, sparkline_json, updated_at, scan_status, scan_error, brand_title, icon_path, repo_url)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name=excluded.name,
 	path=excluded.path,
@@ -490,8 +500,11 @@ ON CONFLICT(id) DO UPDATE SET
 	sparkline_json=excluded.sparkline_json,
 	updated_at=excluded.updated_at,
 	scan_status=excluded.scan_status,
-	scan_error=excluded.scan_error`,
-		repo.ID, repo.Name, repo.Path, repo.DefaultBranch, string(langsB), repo.HeadSHA, repo.CommitCount, latest, string(sparkB), repo.UpdatedAt, repo.ScanStatus, repo.ScanError); err != nil {
+	scan_error=excluded.scan_error,
+	brand_title=excluded.brand_title,
+	icon_path=excluded.icon_path,
+	repo_url=excluded.repo_url`,
+		repo.ID, repo.Name, repo.Path, repo.DefaultBranch, string(langsB), repo.HeadSHA, repo.CommitCount, latest, string(sparkB), repo.UpdatedAt, repo.ScanStatus, repo.ScanError, repo.BrandTitle, repo.IconPath, repo.RepoURL); err != nil {
 		return err
 	}
 

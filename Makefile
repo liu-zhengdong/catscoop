@@ -6,7 +6,7 @@ LDFLAGS := -s -w
 build-web:
 	cd web && pnpm install --frozen-lockfile || pnpm install
 	cd web && pnpm build
-	rm -rf internal/server/webdist/assets internal/server/webdist/index.html
+	find internal/server/webdist -mindepth 1 -maxdepth 1 ! -name '.gitkeep' -exec rm -rf {} +
 	mkdir -p internal/server/webdist
 	cp -R web/dist/. internal/server/webdist/
 

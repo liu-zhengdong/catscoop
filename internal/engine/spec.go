@@ -21,11 +21,27 @@ const (
 // RepoSpec is the optional repo-native co-building configuration (.catscoop.json).
 // Agents and teams edit it to compose derived metrics, external probes, and custom views.
 type RepoSpec struct {
-	Version  int                   `json:"version"`
-	Topology *graph.TopologyConfig `json:"topology,omitempty"`
-	Metrics  []MetricSpec          `json:"metrics,omitempty"`
-	Probes   []ProbeSpec           `json:"probes,omitempty"`
-	Views    []ViewSpec            `json:"views,omitempty"`
+	Version  int                       `json:"version"`
+	Brand    *BrandSpec                `json:"brand,omitempty"`
+	Authors  map[string]AuthorOverride `json:"authors,omitempty"`
+	Topology *graph.TopologyConfig     `json:"topology,omitempty"`
+	Metrics  []MetricSpec              `json:"metrics,omitempty"`
+	Probes   []ProbeSpec               `json:"probes,omitempty"`
+	Views    []ViewSpec                `json:"views,omitempty"`
+}
+
+// BrandSpec customizes the dashboard title, project icon, and remote repository link.
+type BrandSpec struct {
+	Title   string `json:"title,omitempty"`
+	Icon    string `json:"icon,omitempty"`    // repo-relative image path or https:// URL
+	RepoURL string `json:"repoUrl,omitempty"` // optional override for git remote URL
+}
+
+// AuthorOverride allows explicit display name, handle, or avatar URL overrides in .catscoop.json.
+type AuthorOverride struct {
+	Name   string `json:"name,omitempty"`
+	Handle string `json:"handle,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
 }
 
 // MetricSpec defines metadata and optional derived arithmetic formula for a custom metric.
@@ -111,6 +127,7 @@ type BlockSpec struct {
 // RepoSpecSummary is the safe declarative subset exposed to the web UI (no probe shell cmds).
 type RepoSpecSummary struct {
 	HasFile     bool         `json:"hasFile"`
+	Brand       *BrandSpec   `json:"brand,omitempty"`
 	Metrics     []MetricSpec `json:"metrics,omitempty"`
 	Views       []ViewSpec   `json:"views,omitempty"`
 	ProbesCount int          `json:"probesCount"`
@@ -335,6 +352,7 @@ func (s *RepoSpec) Summary(hasFile bool) RepoSpecSummary {
 	}
 	return RepoSpecSummary{
 		HasFile:     hasFile,
+		Brand:       s.Brand,
 		Metrics:     metrics,
 		Views:       s.Views,
 		ProbesCount: len(s.Probes),

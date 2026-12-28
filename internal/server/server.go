@@ -46,6 +46,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/scan", s.handleScanRepo)
 	mux.HandleFunc("POST /api/repos/{id}/webhook", s.handleWebhook)
 	mux.HandleFunc("GET /api/repos/{id}/overview", s.handleOverview)
+	mux.HandleFunc("GET /api/repos/{id}/icon", s.handleRepoIcon)
 	mux.HandleFunc("GET /api/repos/{id}/topology", s.handleOuterTopology)
 	mux.HandleFunc("GET /api/repos/{id}/topology/inner", s.handleInnerTopology)
 	mux.HandleFunc("GET /api/repos/{id}/hotspots", s.handleHotspots)
@@ -97,7 +98,59 @@ func (s *Server) handleListRepos(w http.ResponseWriter, _ *http.Request) {
 	if repos == nil {
 		repos = []store.RepoRecord{}
 	}
+	for i := range repos {
+		hydrateRepoIdentity(&repos[i], nil)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
+}
+
+func hydrateRepoIdentity(repo *store.RepoRecord, spec *engine.RepoSpec) {
+	if repo == nil {
+		return
+	}
+	if spec == nil && repo.Path != "" {
+		spec, _, _ = engine.LoadRepoSpec(repo.Path)
+	}
+	brand := engine.ResolveRepoBrand(repo.Path, spec)
+	if brand.Title != "" {
+		repo.BrandTitle = brand.Title
+	}
+	if brand.RepoURL != "" {
+		repo.RepoURL = brand.RepoURL
+	}
+	if brand.IconPath != "" {
+		repo.IconPath = brand.IconPath
+	}
+	low := strings.ToLower(repo.IconPath)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		repo.IconURL = repo.IconPath
+	} else if abs, _ := engine.ResolveRepoIconFile(repo.Path, repo.IconPath); abs != "" {
+		v := repo.HeadSHA
+		if len(v) > 7 {
+			v = v[:7]
+		}
+		repo.IconURL = "/api/repos/" + repo.ID + "/icon"
+		if v != "" {
+			repo.IconURL += "?v=" + v
+		}
+	}
+}
+
+func (s *Server) handleRepoIcon(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	repo, err := s.store.GetRepo(id)
+	if err != nil || repo == nil {
+		http.NotFound(w, r)
+		return
+	}
+	hydrateRepoIdentity(repo, nil)
+	abs, _ := engine.ResolveRepoIconFile(repo.Path, repo.IconPath)
+	if abs == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	http.ServeFile(w, r, abs)
 }
 
 func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +195,7 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo, _ := s.store.GetRepo(stats.RepoID)
+	hydrateRepoIdentity(repo, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"repo": repo, "stats": stats})
 }
 
@@ -194,6 +248,7 @@ func (s *Server) handleScanRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, _ := s.store.GetRepo(id)
+	hydrateRepoIdentity(updated, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"repo": updated, "stats": stats})
 }
 
@@ -286,12 +341,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var summary json.RawMessage = json.RawMessage("{}")
 	if snap != nil {
 		if len(snap.Authors) > 0 {
-			authors = snap.Authors
+			authors = engine.OverlayAuthorDefaults(snap.Authors, spec)
 		}
 		if len(snap.Summary) > 0 {
 			summary = snap.Summary
 		}
 	}
+	hydrateRepoIdentity(repo, spec)
 	benchRecs, _ := s.store.ListBenchRecords(id)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo":       repo,

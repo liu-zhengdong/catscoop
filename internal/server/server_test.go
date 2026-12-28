@@ -131,6 +131,29 @@ func TestEndToEndScanAndSlicedAPI(t *testing.T) {
 	if evo["meta"] == nil {
 		t.Fatalf("expected evo meta, got %v", evo)
 	}
+	// Verify icon endpoint serves project icon cleanly when present
+	iconDir := filepath.Join(repoDir, "assets")
+	if err := os.MkdirAll(iconDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(iconDir, "icon.png"), []byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reposAfter := getJSON("/api/repos")
+	firstRepo := reposAfter["repos"].([]any)[0].(map[string]any)
+	iconURL, _ := firstRepo["iconUrl"].(string)
+	if !strings.HasPrefix(iconURL, "/api/repos/"+stats1.RepoID+"/icon") {
+		t.Fatalf("expected auto-discovered iconUrl, got %q", iconURL)
+	}
+	icResp, err := http.Get(srv.URL + iconURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	icResp.Body.Close()
+	if icResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s -> %d", iconURL, icResp.StatusCode)
+	}
+
 	perf := getJSON("/api/repos/" + stats1.RepoID + "/perf")
 	if perf["records"] == nil {
 		t.Fatalf("expected perf records slice, got %v", perf)

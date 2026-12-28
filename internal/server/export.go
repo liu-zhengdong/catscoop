@@ -148,7 +148,7 @@ func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string)
 	}
 	_ = writeFile(".nojekyll", []byte(""))
 
-	// 2. Select repos to export & redact local filesystem paths for public hosting safety
+	// 2. Select repos to export, resolve icons & redact local filesystem paths for public hosting safety
 	allRepos, err := st.ListRepos()
 	if err != nil {
 		return nil, err
@@ -161,11 +161,27 @@ func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string)
 	var publicRepos []store.RepoRecord
 	for _, r := range allRepos {
 		if len(wantSet) == 0 || wantSet[r.ID] {
+			spec, _, _ := engine.LoadRepoSpec(r.Path)
+			brand := engine.ResolveRepoBrand(r.Path, spec)
+			if brand.Title != "" {
+				r.BrandTitle = brand.Title
+			}
+			if brand.RepoURL != "" {
+				r.RepoURL = brand.RepoURL
+			}
+			if brand.IconPath != "" {
+				r.IconPath = brand.IconPath
+			}
 			repos = append(repos, r)
 			pub := r
 			pub.Path = r.Name
+			pub.IconURL = exportRepoIcon(r, writeFile)
 			publicRepos = append(publicRepos, pub)
 		}
+	}
+	// When exporting a single branded repo, also update exported index.html title & icon-192.png.
+	if len(repos) == 1 {
+		applySingleRepoSiteBrand(absOut, repos[0], publicRepos[0], writeFile)
 	}
 	if _, err := writeJSONFile("data/repos.json", map[string]any{"repos": publicRepos}); err != nil {
 		return nil, err
@@ -209,7 +225,7 @@ func exportSingleRepo(
 	var authors, summary json.RawMessage = json.RawMessage("[]"), json.RawMessage("{}")
 	if snap != nil {
 		if len(snap.Authors) > 0 {
-			authors = snap.Authors
+			authors = engine.OverlayAuthorDefaults(snap.Authors, spec)
 		}
 		if len(snap.Summary) > 0 {
 			summary = snap.Summary
@@ -299,4 +315,48 @@ func exportSingleRepo(
 		Fingerprint: fp,
 		OverviewKB:  float64(ov180Bytes) / 1024.0,
 	}, nil
+}
+
+func exportRepoIcon(repo store.RepoRecord, writeFile func(string, []byte) error) string {
+	low := strings.ToLower(strings.TrimSpace(repo.IconPath))
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		return repo.IconPath
+	}
+	abs, ext := engine.ResolveRepoIconFile(repo.Path, repo.IconPath)
+	if abs == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		return ""
+	}
+	rel := "data/" + repo.ID + "/icon" + ext
+	if err := writeFile(rel, raw); err != nil {
+		return ""
+	}
+	return "./" + rel
+}
+
+func applySingleRepoSiteBrand(absOut string, repo, pub store.RepoRecord, writeFile func(string, []byte) error) {
+	if abs, ext := engine.ResolveRepoIconFile(repo.Path, repo.IconPath); abs != "" && ext == ".png" {
+		if raw, err := os.ReadFile(abs); err == nil {
+			_ = writeFile("icon-192.png", raw)
+		}
+	}
+	title := strings.TrimSpace(pub.BrandTitle)
+	if title == "" {
+		return
+	}
+	idxPath := filepath.Join(absOut, "index.html")
+	raw, err := os.ReadFile(idxPath)
+	if err != nil {
+		return
+	}
+	html := string(raw)
+	if s := strings.Index(html, "<title>"); s >= 0 {
+		if e := strings.Index(html[s:], "</title>"); e >= 0 {
+			html = html[:s] + "<title>" + title + " · " + pub.Name + "</title>" + html[s+e+len("</title>"):]
+			_ = os.WriteFile(idxPath, []byte(html), 0o644)
+		}
+	}
 }

@@ -76,8 +76,15 @@ export interface ViewSpec {
   blocks: ViewBlockSpec[];
 }
 
+export interface BrandSpec {
+  title?: string;
+  icon?: string;
+  repoUrl?: string;
+}
+
 export interface RepoSpecSummary {
   hasFile: boolean;
+  brand?: BrandSpec;
   metrics?: CustomMetricSpec[];
   views?: ViewSpec[];
   probesCount: number;
@@ -96,6 +103,9 @@ export interface RepoRecord {
   updatedAt: number;
   scanStatus: string;
   scanError?: string;
+  brandTitle?: string;
+  iconUrl?: string;
+  repoUrl?: string;
 }
 
 export interface CommitRow {
@@ -119,6 +129,8 @@ export interface AuthorSummary {
   id: string;
   name: string;
   email?: string;
+  handle?: string;
+  avatar?: string;
   color: string;
   initials: string;
   commits: number;

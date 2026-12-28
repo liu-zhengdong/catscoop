@@ -1,84 +1,148 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
 import { fetchHotspots } from "../lib/api";
-import { langColor, langDisplay, fmtSignedK } from "../lib/metrics";
+import { fmtSignedK, langDisplay } from "../lib/metrics";
 import type { DupPairItem, FindingItem, HotspotItem, MonolithItem, SubsystemGrowthItem } from "../lib/types";
 
 interface HotspotsPanelProps {
   repoId: string;
   availableLangs: string[];
   refreshKey: number;
+  repoUrl?: string;
+  branch?: string;
 }
 
-export type HotspotTabKey = "findings" | "hotspots" | "subsystems" | "monoliths" | "duplicates";
+export type HotspotTabKey = "hotspots" | "findings" | "subsystems" | "monoliths" | "duplicates";
 
-export function renderHotspotRows(tab: HotspotTabKey, items: unknown[]) {
-  const sevBadge = (s: FindingItem["severity"]) =>
-    s === "hard" ? <span className="badge badge-red">严重</span> : s === "warn" ? <span className="badge badge-amber">警告</span> : <span className="badge badge-neutral">提示</span>;
+const LANG_BADGE: Record<string, string> = { go: "badge-blue", ts: "badge-purple", tsx: "badge-purple" };
+const SEV_BADGE: Record<string, [string, string]> = {
+  hard: ["badge-red", "严重"],
+  warn: ["badge-amber", "警告"],
+  info: ["badge-neutral", "提示"],
+};
+
+function fileHref(repoUrl?: string, branch?: string, filePath?: string, line?: number): string {
+  if (!repoUrl || !filePath) return "";
+  const hash = line && line > 1 ? `#L${line}` : "";
+  return `${repoUrl}/blob/${encodeURIComponent(branch || "main")}/${encodeURI(filePath)}${hash}`;
+}
+
+function RowShell({ href, children }: { href?: string; children: ReactNode }) {
+  if (href) {
+    return (
+      <a className="clean-row" href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    );
+  }
+  return <div className="clean-row">{children}</div>;
+}
+
+export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?: string, branch?: string) {
+  if (tab === "hotspots") {
+    const list = items as HotspotItem[];
+    const maxScore = Math.max(1, list[0]?.score || 1);
+    return list.map((h, i) => {
+      const pct = Math.max(8, Math.round((h.score / maxScore) * 100));
+      return (
+        <RowShell key={`${h.path}:${h.line}:${i}`} href={fileHref(repoUrl, branch, h.path, h.line)}>
+          <span className={`badge ${LANG_BADGE[h.lang] || "badge-amber"}`}>{langDisplay(h.lang)}</span>
+          <div className="file-main">
+            <span className="file-path" title={`${h.path}:${h.line}`}>{h.path}</span>
+            <span className="file-sym">{h.symbol}</span>
+          </div>
+          <div className="bar-track">
+            <div className="bar-fill" style={{ width: `${pct}%`, background: pct >= 75 ? "var(--danger)" : "var(--amber)" }} />
+          </div>
+          <span className="loc-num mono">{h.metric}</span>
+        </RowShell>
+      );
+    });
+  }
 
   if (tab === "findings") {
-    return (items as FindingItem[]).map((f, i) => (
-      <div key={`${f.file}:${f.line}:${f.rule}:${i}`} className="clean-row">
-        {sevBadge(f.severity)}
-        <span className="badge mono" style={{ background: "var(--seg-bg)", color: langColor(f.lang) }}>{f.rule}</span>
-        <div className="row-main">
-          <div className="row-title mono" title={`${f.file}:${f.line}`}>{f.file}:{f.line}</div>
-          <div className="row-sub">{f.detail}</div>
-        </div>
-      </div>
-    ));
+    return (items as FindingItem[]).map((f, i) => {
+      const [sevCls, sevLbl] = SEV_BADGE[f.severity] || SEV_BADGE.info;
+      return (
+        <RowShell key={`${f.file}:${f.line}:${f.rule}:${i}`} href={fileHref(repoUrl, branch, f.file, f.line)}>
+          <span className={`badge ${sevCls}`}>{sevLbl}</span>
+          <span className={`badge ${LANG_BADGE[f.lang] || "badge-amber"} mono`}>{f.rule}</span>
+          <div className="row-main">
+            <div className="row-title mono" title={`${f.file}:${f.line}`}>{f.file}:{f.line}</div>
+            <div className="row-sub">{f.detail}</div>
+          </div>
+        </RowShell>
+      );
+    });
   }
-  if (tab === "hotspots") {
-    return (items as HotspotItem[]).map((h, i) => (
-      <div key={`${h.path}:${h.line}:${i}`} className="clean-row">
-        <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(h.lang) }}>{langDisplay(h.lang)}</span>
-        <div className="row-main">
-          <div className="row-title mono" title={`${h.path}:${h.line}`}>{h.path}:{h.line}</div>
-          <div className="row-sub mono">{h.symbol}</div>
-        </div>
-        <span className="badge badge-amber mono">{h.metric}</span>
-      </div>
-    ));
-  }
+
   if (tab === "subsystems") {
-    return (items as SubsystemGrowthItem[]).map((s) => (
-      <div key={s.module} className="clean-row">
-        <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(s.lang) }}>{langDisplay(s.lang)}</span>
-        <div className="row-main">
-          <div className="row-title mono" title={s.module}>{s.module}</div>
-          <div className="row-sub mono">{s.files} 文件 · 当前 {s.loc.toLocaleString("en-US")} 行</div>
-        </div>
-        <span className={`badge ${s.deltaLoc > 400 ? "badge-amber" : s.deltaLoc < 0 ? "badge-green" : "badge-blue"} mono`}>
-          {fmtSignedK(s.deltaLoc)} ({s.deltaPct > 0 ? `+${s.deltaPct}%` : `${s.deltaPct}%`})
+    const list = items as SubsystemGrowthItem[];
+    const maxAbs = Math.max(1, ...list.map((s) => Math.abs(s.deltaLoc)));
+    return list.map((s) => {
+      const pct = Math.max(6, Math.round((Math.abs(s.deltaLoc) / maxAbs) * 100));
+      const barCol = s.deltaLoc < 0 ? "var(--green)" : "var(--amber)";
+      return (
+        <RowShell key={s.module}>
+          <span className={`badge ${LANG_BADGE[s.lang] || "badge-amber"}`}>{langDisplay(s.lang)}</span>
+          <div className="file-main">
+            <span className="file-path" title={s.module}>{s.module}</span>
+            <span className="file-sym">现 {s.loc.toLocaleString("en-US")} 行</span>
+          </div>
+          <div className="bar-track">
+            <div className="bar-fill" style={{ width: `${pct}%`, background: barCol }} />
+          </div>
+          <span className="loc-num mono" style={{ color: s.deltaLoc < 0 ? "var(--green-ink)" : "var(--ink-strong)" }}>
+            {fmtSignedK(s.deltaLoc)} ({s.deltaPct > 0 ? `+${s.deltaPct}%` : `${s.deltaPct}%`})
+          </span>
+        </RowShell>
+      );
+    });
+  }
+
+  if (tab === "monoliths") {
+    const list = items as MonolithItem[];
+    const maxLoc = Math.max(1, list[0]?.loc || 1);
+    return list.map((m) => {
+      const pct = Math.max(8, Math.round((m.loc / maxLoc) * 100));
+      const over = m.loc >= 1000;
+      return (
+        <RowShell key={m.path} href={fileHref(repoUrl, branch, m.path)}>
+          <span className={`badge ${LANG_BADGE[m.lang] || "badge-amber"}`}>{langDisplay(m.lang)}</span>
+          <div className="file-main">
+            <span className="file-path" title={m.path}>{m.path}</span>
+          </div>
+          <div className="bar-track">
+            <div className="bar-fill" style={{ width: `${pct}%`, background: over ? "var(--danger)" : "var(--amber)" }} />
+          </div>
+          <span className="loc-num mono" style={{ color: over ? "var(--danger-ink)" : "var(--ink-strong)" }}>
+            {m.loc.toLocaleString("en-US")} 行
+          </span>
+        </RowShell>
+      );
+    });
+  }
+
+  const list = items as DupPairItem[];
+  const maxDup = Math.max(1, list[0]?.dupLines || 1);
+  return list.map((d, i) => (
+    <RowShell key={`${d.fileA}-${d.fileB}-${i}`}>
+      <span className="badge badge-purple mono">{d.dupLines} 行</span>
+      <div className="file-main">
+        <span className="file-path" title={`${d.fileA}:${d.sampleLineA} ↔ ${d.fileB}:${d.sampleLineB}`}>
+          {d.fileA} ↔ {d.fileB}
         </span>
       </div>
-    ));
-  }
-  if (tab === "monoliths") {
-    return (items as MonolithItem[]).map((m) => (
-      <div key={m.path} className="clean-row">
-        <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(m.lang) }}>{langDisplay(m.lang)}</span>
-        <div className="row-main">
-          <div className="row-title mono" title={m.path}>{m.path}</div>
-          <div className="row-sub mono">{m.module}</div>
-        </div>
-        <span className={`badge ${m.loc >= 1000 ? "badge-red" : m.loc >= 800 ? "badge-amber" : "badge-neutral"} mono`}>{m.loc} 行</span>
+      <div className="bar-track">
+        <div className="bar-fill" style={{ width: `${Math.round((d.dupLines / maxDup) * 100)}%`, background: d.similarity >= 45 ? "var(--danger)" : "var(--amber)" }} />
       </div>
-    ));
-  }
-  return (items as DupPairItem[]).map((d, i) => (
-    <div key={`${d.fileA}-${d.fileB}-${i}`} className="clean-row">
-      <span className="badge badge-purple mono">{d.dupLines} 行</span>
-      <div className="row-main">
-        <div className="row-title mono" title={`${d.fileA} ↔ ${d.fileB}`}>{d.fileA}:{d.sampleLineA} ↔ {d.fileB}:{d.sampleLineB}</div>
-        <div className="row-sub mono">相似度 {d.similarity}% · {langDisplay(d.lang)}</div>
-      </div>
-    </div>
+      <span className="loc-num mono">{d.similarity}%</span>
+    </RowShell>
   ));
 }
 
-export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPanelProps) {
-  const [tab, setTab] = useState<HotspotTabKey>("findings");
+export function HotspotsPanel({ repoId, availableLangs, refreshKey, repoUrl, branch }: HotspotsPanelProps) {
+  const [tab, setTab] = useState<HotspotTabKey>("hotspots");
   const [lang, setLang] = useState("all");
   const [severity, setSeverity] = useState("all");
   const [query, setQuery] = useState("");
@@ -89,14 +153,7 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPa
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchHotspots(repoId, {
-      tab,
-      lang,
-      severity: tab === "findings" ? severity : "all",
-      q: query.trim(),
-      limit: 30,
-      offset: 0,
-    })
+    fetchHotspots(repoId, { tab, lang, severity: tab === "findings" ? severity : "all", q: query.trim(), limit: 30, offset: 0 })
       .then((res) => {
         if (!cancelled) {
           setTotal(res.total);
@@ -112,59 +169,41 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPa
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [repoId, tab, lang, severity, query, refreshKey]);
 
   return (
     <div className="card card-pad">
       <div className="section-head">
-        <div className="seg" role="tablist">
+        <div className="seg seg-sm" role="tablist">
           {(
             [
-              ["findings", "AST 红线"],
               ["hotspots", "复杂度病灶"],
+              ["findings", "AST 红线"],
               ["subsystems", "子系统增速"],
               ["monoliths", "巨石文件"],
               ["duplicates", "相似重复"],
             ] as const
           ).map(([k, lbl]) => (
-            <button
-              key={k}
-              className={`seg-btn ${tab === k ? "is-active" : ""}`}
-              onClick={() => setTab(k)}
-              role="tab"
-              aria-selected={tab === k}
-            >
+            <button key={k} className={`seg-btn ${tab === k ? "is-active" : ""}`} onClick={() => setTab(k)} role="tab" aria-selected={tab === k}>
               {lbl}
             </button>
           ))}
         </div>
-        <span className="mono" style={{ fontSize: 12, color: "var(--ink-3)" }}>
-          {loading ? "加载中…" : `共 ${total} 项`}
-        </span>
+        <span className="mono section-sub">{loading ? "加载中…" : `共 ${total} 项`}</span>
       </div>
 
       <div className="filter-row">
         {availableLangs.length > 1 && (
-          <div className="seg">
-            <button className={`seg-btn ${lang === "all" ? "is-active" : ""}`} onClick={() => setLang("all")}>
-              全部
-            </button>
+          <div className="seg seg-sm">
+            <button className={`seg-btn ${lang === "all" ? "is-active" : ""}`} onClick={() => setLang("all")}>全部</button>
             {availableLangs.map((l) => (
-              <button
-                key={l}
-                className={`seg-btn ${lang === l ? "is-active" : ""}`}
-                onClick={() => setLang(l)}
-              >
-                {langDisplay(l)}
-              </button>
+              <button key={l} className={`seg-btn ${lang === l ? "is-active" : ""}`} onClick={() => setLang(l)}>{langDisplay(l)}</button>
             ))}
           </div>
         )}
         {tab === "findings" && (
-          <div className="seg">
+          <div className="seg seg-sm">
             {(
               [
                 ["all", "全级别"],
@@ -173,28 +212,13 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPa
                 ["info", "提示"],
               ] as const
             ).map(([k, lbl]) => (
-              <button
-                key={k}
-                className={`seg-btn ${severity === k ? "is-active" : ""}`}
-                onClick={() => setSeverity(k)}
-              >
-                {lbl}
-              </button>
+              <button key={k} className={`seg-btn ${severity === k ? "is-active" : ""}`} onClick={() => setSeverity(k)}>{lbl}</button>
             ))}
           </div>
         )}
         <div style={{ position: "relative", flex: 1, minWidth: 160 }}>
-          <Search
-            size={13}
-            style={{ position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)", color: "var(--ink-3)" }}
-          />
-          <input
-            className="search-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="过滤文件路径、规则或符号…"
-            aria-label="过滤列表"
-          />
+          <Search size={13} style={{ position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)", color: "var(--ink-3)" }} />
+          <input className="search-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="过滤文件路径、规则或符号…" aria-label="过滤列表" />
         </div>
       </div>
 
@@ -202,7 +226,7 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPa
         {items.length === 0 ? (
           <div className="empty-state">{loading ? "正在查询…" : "当前筛选条件下无命中的问题项"}</div>
         ) : (
-          renderHotspotRows(tab, items)
+          renderHotspotRows(tab, items, repoUrl, branch)
         )}
       </div>
     </div>

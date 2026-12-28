@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FolderGit2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Code2, FolderGit2, GitBranch, Plus, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import { IS_STATIC_MODE } from "../lib/api";
 import { fmtDate, fmtInt, fmtK, langColor, langDisplay } from "../lib/metrics";
 import type { RepoRecord } from "../lib/types";
@@ -16,8 +16,8 @@ interface RepoOverviewProps {
 function MiniSparkline({ points, warn }: { points?: number[]; warn: boolean }) {
   if (!points || points.length < 2) {
     return (
-      <svg width="96" height="28" viewBox="0 0 96 28" aria-hidden="true">
-        <line x1="2" y1="14" x2="94" y2="14" stroke="var(--hairline)" strokeWidth="1.5" strokeDasharray="3 3" />
+      <svg width="92" height="26" viewBox="0 0 92 26" aria-hidden="true">
+        <line x1="2" y1="13" x2="90" y2="13" stroke="var(--hairline)" strokeWidth="1.5" strokeDasharray="3 3" />
       </svg>
     );
   }
@@ -25,12 +25,12 @@ function MiniSparkline({ points, warn }: { points?: number[]; warn: boolean }) {
   const max = Math.max(...points);
   const span = Math.max(0.05, max - min);
   const coords = points.map((v, i) => {
-    const x = 2 + (i / (points.length - 1)) * 92;
-    const y = 24 - ((v - min) / span) * 20;
+    const x = 2 + (i / (points.length - 1)) * 88;
+    const y = 22 - ((v - min) / span) * 18;
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   return (
-    <svg width="96" height="28" viewBox="0 0 96 28" aria-hidden="true">
+    <svg width="92" height="26" viewBox="0 0 92 26" aria-hidden="true">
       <polyline
         fill="none"
         stroke={warn ? "var(--danger)" : "var(--blue)"}
@@ -40,6 +40,20 @@ function MiniSparkline({ points, warn }: { points?: number[]; warn: boolean }) {
         points={coords.join(" ")}
       />
     </svg>
+  );
+}
+
+function RepoIcon({ repo }: { repo: RepoRecord }) {
+  const [failed, setFailed] = useState(false);
+  const title = repo.brandTitle || repo.name;
+  return (
+    <div className="repo-card-icon">
+      {repo.iconUrl && !failed ? (
+        <img src={repo.iconUrl} alt={title} loading="lazy" onError={() => setFailed(true)} />
+      ) : (
+        <span>{title.slice(0, 1).toUpperCase()}</span>
+      )}
+    </div>
   );
 }
 
@@ -72,17 +86,20 @@ function RepoCard({
       }}
     >
       <div className="repo-card-head">
-        <div style={{ minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span className="repo-card-title">{repo.name}</span>
-            {(repo.langs || []).map((l) => (
-              <span key={l} className="badge" style={{ background: "var(--seg-bg)", color: langColor(l) }}>
-                {langDisplay(l)}
-              </span>
-            ))}
-          </div>
-          <div className="repo-card-path mono" title={repo.path}>
-            {repo.path}
+        <div className="repo-card-ident">
+          <RepoIcon repo={repo} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+              <span className="repo-card-title">{repo.brandTitle || repo.name}</span>
+              {(repo.langs || []).map((l) => (
+                <span key={l} className="badge" style={{ background: "var(--seg-bg)", color: langColor(l) }}>
+                  {langDisplay(l)}
+                </span>
+              ))}
+            </div>
+            <div className="repo-card-path mono" title={repo.path}>
+              {repo.path}
+            </div>
           </div>
         </div>
         <MiniSparkline points={repo.sparkline} warn={warn} />
@@ -160,7 +177,6 @@ export function RepoOverview({
 
   return (
     <div>
-      {/* Top Summary Strip (Sample 020: Summary -> Filter -> Homogeneous Cards) */}
       <div className="overview-summary">
         <div className="kpi-tile">
           <div className="kpi-head">
@@ -173,6 +189,7 @@ export function RepoOverview({
         <div className="kpi-tile">
           <div className="kpi-head">
             <span className="kpi-label">在管业务代码</span>
+            <Code2 size={14} color="var(--purple)" />
           </div>
           <div className="kpi-val num">{fmtK(totalBizLoc)}</div>
           <div className="kpi-sub">跨 Go / TS·React / Java 业务行</div>
@@ -180,6 +197,7 @@ export function RepoOverview({
         <div className="kpi-tile">
           <div className="kpi-head">
             <span className="kpi-label">AST 严重红线</span>
+            <ShieldAlert size={14} color={totalHard > 0 ? "var(--danger)" : "var(--green)"} />
           </div>
           <div className="kpi-val num" style={{ color: totalHard > 0 ? "var(--danger)" : "var(--green)" }}>
             {fmtInt(totalHard)}
@@ -189,6 +207,7 @@ export function RepoOverview({
         <div className="kpi-tile">
           <div className="kpi-head">
             <span className="kpi-label">模块循环依赖节点</span>
+            <GitBranch size={14} color={totalCycles > 0 ? "var(--amber)" : "var(--green)"} />
           </div>
           <div className="kpi-val num" style={{ color: totalCycles > 0 ? "var(--amber)" : "var(--green)" }}>
             {fmtInt(totalCycles)}
@@ -197,7 +216,6 @@ export function RepoOverview({
         </div>
       </div>
 
-      {/* Filter Toolbar */}
       <div className="overview-toolbar">
         <div className="seg" role="tablist" aria-label="按语言筛选仓库">
           {[
@@ -225,11 +243,12 @@ export function RepoOverview({
         )}
       </div>
 
-      {/* Homogeneous Repo Cards */}
       {filtered.length === 0 ? (
         <div className="card empty-state">
           <p style={{ margin: "0 0 12px" }}>
-            {repos.length === 0 ? "工作台还没有监控任何仓库，添加一个本地 Git 仓库即可毫秒级生成 AST 防腐化看板。" : "当前语言筛选下没有匹配的仓库。"}
+            {repos.length === 0
+              ? "工作台还没有监控任何仓库，添加一个本地 Git 仓库即可毫秒级生成 AST 防腐化看板。"
+              : "当前语言筛选下没有匹配的仓库。"}
           </p>
           {repos.length === 0 && (
             <button className="pill-btn is-primary" onClick={onOpenAdd}>

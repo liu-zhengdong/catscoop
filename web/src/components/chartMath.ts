@@ -2,8 +2,8 @@ import { getMetricValue, type MetricDef, type NumericMetricKey } from "../lib/me
 import type { AuthorSummary, CommitRow } from "../lib/types";
 
 export const CHART_W = 1240;
-export const CHART_H = 328;
-export const CHART_PAD = { top: 44, right: 64, bottom: 32, left: 90 };
+export const CHART_H = 316;
+export const CHART_PAD = { top: 44, right: 62, bottom: 32, left: 68 };
 
 export interface AuthorPin {
   authorId: string;
@@ -20,6 +20,7 @@ export interface AuthorPin {
   mode: "pill" | "dot";
   color: string;
   initials: string;
+  avatar?: string;
   summary: string;
 }
 
@@ -43,8 +44,14 @@ export function readCommitMetric(c: CommitRow, key: NumericMetricKey): number | 
 
 function measurePillWidth(text: string): number {
   let w = 0;
-  for (const ch of text) w += ch.charCodeAt(0) > 127 ? 10.5 : 6.4;
-  return Math.max(76, Math.ceil(w) + 32);
+  for (const ch of text) w += ch.charCodeAt(0) > 127 ? 10.8 : 6.4;
+  return Math.max(76, Math.ceil(w) + 34);
+}
+
+function shortAuthorName(name: string): string {
+  const s = name.trim();
+  if (s.length <= 12) return s;
+  return s.slice(0, 11) + "…";
 }
 
 function calcAxisScale(commits: CommitRow[], key: NumericMetricKey, allowNeg?: boolean, threshold?: number) {
@@ -53,11 +60,10 @@ function calcAxisScale(commits: CommitRow[], key: NumericMetricKey, allowNeg?: b
     const v = readCommitMetric(c, key);
     if (v !== null) vals.push(v);
   }
-  if (vals.length === 0) return { lo: 0, hi: 1, ticks: [0, 0.33, 0.66, 1], validCount: 0 };
+  if (vals.length === 0) return { lo: 0, hi: 1, ticks: [0, 0.25, 0.5, 0.75, 1], validCount: 0 };
   let lo = Math.min(...vals);
   let hi = Math.max(...vals);
-  const signed = allowNeg || lo < 0;
-  if (signed) {
+  if (allowNeg) {
     lo = Math.min(lo, 0);
     hi = Math.max(hi, 0);
   }
@@ -67,8 +73,8 @@ function calcAxisScale(commits: CommitRow[], key: NumericMetricKey, allowNeg?: b
     lo -= eps;
     hi += eps;
   }
-  const pad = (hi - lo) * 0.12;
-  lo = signed ? lo - pad : Math.max(0, lo - pad);
+  const pad = (hi - lo) * 0.13;
+  lo = allowNeg ? lo - pad : Math.max(0, lo - pad);
   hi = hi + pad;
   return { lo, hi, ticks: [0, 0.25, 0.5, 0.75, 1].map((r) => lo + (hi - lo) * r), validCount: vals.length };
 }
@@ -118,10 +124,10 @@ function layoutAuthorPins(
       name: commits[anchor].authorName,
       color: "#2383e2",
       initials: commits[anchor].authorName.slice(0, 1).toUpperCase(),
+      avatar: "",
     };
-    const shortName = a.name.length > 8 ? a.name.slice(0, 7) + "…" : a.name;
     const deltaTxt = delta === null ? m1.fmt(endV) : Math.abs(delta) < 1e-6 ? "0" : m1.fmtDelta(delta);
-    const valLabel = `${shortName} ${deltaTxt}`;
+    const valLabel = `${shortAuthorName(a.name)} ${deltaTxt}`;
     const isGood = delta !== null && Math.abs(delta) > 1e-6 ? Boolean(m1.higherIsGood ? delta > 0 : delta < 0) : false;
     const pillW = measurePillWidth(valLabel);
     const px = xs[anchor];
@@ -129,7 +135,7 @@ function layoutAuthorPins(
     const score =
       (delta !== null ? Math.abs(delta) / span : 0.3) +
       (run.count / Math.max(1, n)) * 0.45 +
-      (run.end === n - 1 ? 0.1 : 0);
+      (run.end === n - 1 ? 0.12 : 0);
     raw.push({
       authorId: run.authorId,
       localStart: run.start,
@@ -145,6 +151,7 @@ function layoutAuthorPins(
       mode: "dot",
       color: a.color,
       initials: a.initials,
+      avatar: a.avatar,
       summary: `${a.name} · ${run.count > 1 ? `#${commits[run.start].i}–#${commits[anchor].i} (${run.count}笔)` : `#${commits[anchor].i}`} · ${m1.name} ${deltaTxt}`,
       score,
     });
@@ -195,14 +202,14 @@ export function computeChartGeometry(
   for (let i = 0; i < n; i++) {
     if (ys1[i] !== null) pts1.push({ x: xs[i], y: ys1[i]! });
   }
-  const zeroY = s1.lo < 0 && s1.hi > 0 ? y1At(0) : null;
+  const zeroY = m1.allowNegative && s1.lo < 0 && s1.hi > 0 ? y1At(0) : null;
   const baseLineY = zeroY ?? CHART_PAD.top + plotH;
   const line1 = pts1.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
   const area1 =
     pts1.length > 1
       ? `${line1} L${pts1[pts1.length - 1].x.toFixed(1)},${baseLineY.toFixed(1)} L${pts1[0].x.toFixed(1)},${baseLineY.toFixed(1)} Z`
       : "";
-  const threshY = m1.threshold !== undefined && m1.threshold >= s1.lo && m1.threshold <= s1.hi ? y1At(m1.threshold) : null;
+  const threshY = m1.threshold && m1.threshold >= s1.lo && m1.threshold <= s1.hi ? y1At(m1.threshold) : null;
 
   let line2 = "";
   let y2Ticks: number[] = [];
@@ -218,9 +225,10 @@ export function computeChartGeometry(
     line2 = pts2.join(" ");
   }
 
-  const pins = showAvatars && s1.validCount >= 2
-    ? layoutAuthorPins(commits, xs, ys1, m1, Math.max(1e-6, s1.hi - s1.lo), authorFilter, authorMap)
-    : [];
+  const pins =
+    showAvatars && s1.validCount >= 2
+      ? layoutAuthorPins(commits, xs, ys1, m1, Math.max(1e-6, s1.hi - s1.lo), authorFilter, authorMap)
+      : [];
 
   return { xs, ys1, line1, area1, line2, y1Ticks: s1.ticks, y2Ticks, zeroY, threshY, pins, validCount: s1.validCount };
 }

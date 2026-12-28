@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AddRepoModal } from "./components/AddRepoModal";
 import { AuthorLedger } from "./components/AuthorLedger";
+import { CommandDock } from "./components/CommandDock";
 import { CustomCabin } from "./components/CustomCabin";
 import { EvoCabin } from "./components/EvoCabin";
 import { HeroBanner, type CabinKey } from "./components/HeroBanner";
@@ -27,6 +28,35 @@ function syncUrlParams(nextRepo: string | null, nextCabin: CabinKey) {
   window.history.replaceState(null, "", url.toString());
 }
 
+function SiteFooter({ activeRepo, repoCount, ciMeasured }: { activeRepo: RepoRecord | null; repoCount: number; ciMeasured?: number }) {
+  return (
+    <footer className="site-footer">
+      <div className="footer-brand">
+        <img
+          src={activeRepo?.iconUrl || "./icon-192.png"}
+          alt=""
+          onError={(e) => {
+            const img = e.currentTarget;
+            if (!img.dataset.fb) {
+              img.dataset.fb = "1";
+              img.src = "./icon-192.png";
+            }
+          }}
+        />
+        <span>CatScoop 铲屎官 · 每次提交自动采样、真实头像归因与单向棘轮守门</span>
+      </div>
+      {activeRepo ? (
+        <div className="mono">
+          {activeRepo.defaultBranch} @ {activeRepo.headSha.slice(0, 7)} · {activeRepo.commitCount} commits
+          {ciMeasured ? ` · ${ciMeasured} CI 实测` : ""}
+        </div>
+      ) : (
+        <div className="mono">{repoCount} 仓在管 · 零 CGO 单二进制工作台</div>
+      )}
+    </footer>
+  );
+}
+
 function StructCabin(props: {
   repoId: string;
   overview: OverviewResponse;
@@ -38,9 +68,11 @@ function StructCabin(props: {
   refreshKey: number;
   onSelectMetric: (k: NumericMetricKey, shiftKey: boolean) => void;
   onSetActiveMetric: (k: NumericMetricKey) => void;
+  onToggleCompare: () => void;
   onClearCompare: () => void;
   onToggleAuthor: (aid: string) => void;
 }) {
+  const repo = props.overview.repo;
   return (
     <>
       <KpiStrip
@@ -49,7 +81,6 @@ function StructCabin(props: {
         compareMetric={props.compareMetric}
         onSelectMetric={props.onSelectMetric}
       />
-
       <TrendChart
         commits={props.overview.commits}
         authors={props.overview.authors}
@@ -57,20 +88,23 @@ function StructCabin(props: {
         activeMetric={props.activeMetric}
         compareMetric={props.compareMetric}
         authorFilter={props.authorFilter}
+        repoUrl={repo.repoUrl}
         onSelectMetric={props.onSetActiveMetric}
+        onToggleCompare={props.onToggleCompare}
         onClearCompare={props.onClearCompare}
       />
-
       <TopologyCard repoId={props.repoId} topology={props.topology} />
-
       <div className="grid-2">
         <HotspotsPanel
           repoId={props.repoId}
-          availableLangs={props.overview.repo.langs || []}
+          availableLangs={repo.langs || []}
           refreshKey={props.refreshKey}
+          repoUrl={repo.repoUrl}
+          branch={repo.defaultBranch}
         />
         <AuthorLedger
           authors={props.overview.authors}
+          commits={props.overview.commits}
           activeAuthor={props.authorFilter}
           onToggleAuthor={props.onToggleAuthor}
         />
@@ -96,13 +130,12 @@ export function App() {
   const [scanningId, setScanningId] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    return localStorage.getItem("catscoop-theme") === "dark" ? "dark" : "light";
-  });
+  const [theme, setTheme] = useState<"light" | "dark">(() => (localStorage.getItem("catscoop-theme") === "dark" ? "dark" : "light"));
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("catscoop-theme", theme);
+    document.getElementById("themeColorMeta")?.setAttribute("content", theme === "dark" ? "#100f0e" : "#1b1917");
   }, [theme]);
 
   const reloadRepos = useCallback(async () => {
@@ -116,14 +149,9 @@ export function App() {
       const params = new URLSearchParams(window.location.search);
       const urlRepo = params.get("repo");
       const urlCabin = params.get("cabin");
-      if (urlCabin) {
-        setCabin(urlCabin);
-      }
-      if (urlRepo && list.some((r) => r.id === urlRepo)) {
-        setActiveRepoId(urlRepo);
-      } else if (list.length === 1) {
-        setActiveRepoId(list[0].id);
-      }
+      if (urlCabin) setCabin(urlCabin);
+      if (urlRepo && list.some((r) => r.id === urlRepo)) setActiveRepoId(urlRepo);
+      else if (list.length === 1) setActiveRepoId(list[0].id);
     });
   }, [reloadRepos]);
 
@@ -145,10 +173,19 @@ export function App() {
       .finally(() => {
         if (!cancelled) setLoadingRepo(false);
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [activeRepoId, range, refreshKey]);
+
+  const activeRepo = overview?.repo || repos.find((r) => r.id === activeRepoId) || null;
+  const latest = overview?.commits[overview.commits.length - 1]?.m;
+  const customViews = overview?.spec?.views || [];
+  const activeCustomView = customViews.find((v) => v.id === cabin) || null;
+
+  useEffect(() => {
+    document.title = activeRepo
+      ? activeRepo.brandTitle ? `${activeRepo.brandTitle} · ${activeRepo.name}` : `${activeRepo.name} · CatScoop 铲屎官`
+      : "CatScoop 铲屎官 · 多语言防腐化工作台";
+  }, [activeRepo]);
 
   const handleSelectRepo = (id: string | null) => {
     setActiveRepoId(id);
@@ -190,59 +227,45 @@ export function App() {
     setActiveMetric(k);
   };
 
-  const activeRepo = repos.find((r) => r.id === activeRepoId) || overview?.repo || null;
-  const latest = overview?.commits[overview.commits.length - 1]?.m;
-  const customViews = overview?.spec?.views || [];
-  const activeCustomView = customViews.find((v) => v.id === cabin) || null;
-
   return (
     <div className="page-shell">
+      <div className="bg-layer" aria-hidden="true" />
       <HeroBanner
         repos={repos}
         activeRepo={activeRepo}
         latest={latest}
-        cabin={cabin}
-        customViews={customViews}
-        axisMode={axisMode}
-        range={range}
         theme={theme}
         scanning={Boolean(activeRepo && scanningId === activeRepo.id)}
         onSelectRepo={handleSelectRepo}
-        onCabinChange={handleCabinChange}
-        onAxisChange={setAxisMode}
-        onRangeChange={setRange}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         onRescan={() => activeRepo && handleRescan(activeRepo.id)}
         onOpenAdd={() => setShowAdd(true)}
       />
 
-      <main className="wrap">
-        {!activeRepoId ? (
-          <RepoOverview
-            repos={repos}
-            scanningId={scanningId}
-            onSelectRepo={(id) => handleSelectRepo(id)}
-            onRescanRepo={handleRescan}
-            onDeleteRepo={handleDelete}
-            onOpenAdd={() => setShowAdd(true)}
+      <main className={`wrap ${!activeRepoId ? "is-overview" : ""}`}>
+        {activeRepoId && (
+          <CommandDock
+            cabin={cabin}
+            customViews={customViews}
+            axisMode={axisMode}
+            range={range}
+            authors={overview?.authors || []}
+            authorFilter={authorFilter}
+            onCabinChange={handleCabinChange}
+            onAxisChange={setAxisMode}
+            onRangeChange={setRange}
+            onToggleAuthor={(aid) => setAuthorFilter((prev) => (prev === aid ? null : aid))}
           />
+        )}
+
+        {!activeRepoId ? (
+          <RepoOverview repos={repos} scanningId={scanningId} onSelectRepo={handleSelectRepo} onRescanRepo={handleRescan} onDeleteRepo={handleDelete} onOpenAdd={() => setShowAdd(true)} />
         ) : cabin === "evo" ? (
           <EvoCabin repoId={activeRepoId} refreshKey={refreshKey} />
         ) : cabin === "perf" ? (
-          <PerfCabin
-            repoId={activeRepoId}
-            repoPath={activeRepo?.path || "."}
-            axisMode={axisMode}
-            refreshKey={refreshKey}
-          />
+          <PerfCabin repoId={activeRepoId} repoPath={activeRepo?.path || "."} axisMode={axisMode} refreshKey={refreshKey} />
         ) : activeCustomView && overview ? (
-          <CustomCabin
-            repoId={activeRepoId}
-            view={activeCustomView}
-            overview={overview}
-            axisMode={axisMode}
-            refreshKey={refreshKey}
-          />
+          <CustomCabin repoId={activeRepoId} view={activeCustomView} overview={overview} axisMode={axisMode} refreshKey={refreshKey} />
         ) : loadingRepo && !overview ? (
           <div className="card empty-state">正在按需拉取窗口快照…</div>
         ) : overview ? (
@@ -256,11 +279,14 @@ export function App() {
             authorFilter={authorFilter}
             refreshKey={refreshKey}
             onSelectMetric={handleSelectMetric}
-            onSetActiveMetric={(k) => setActiveMetric(k)}
+            onSetActiveMetric={setActiveMetric}
+            onToggleCompare={() => setCompareMetric((prev) => (prev ? null : activeMetric === "testCases" ? "complexity" : "testCases"))}
             onClearCompare={() => setCompareMetric(null)}
             onToggleAuthor={(aid) => setAuthorFilter((prev) => (prev === aid ? null : aid))}
           />
         ) : null}
+
+        <SiteFooter activeRepo={activeRepo} repoCount={repos.length} ciMeasured={overview?.ciMeasured} />
       </main>
 
       {showAdd && (

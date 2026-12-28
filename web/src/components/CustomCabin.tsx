@@ -18,10 +18,14 @@ function FilteredListBlock({
   repoId,
   block,
   refreshKey,
+  repoUrl,
+  branch,
 }: {
   repoId: string;
   block: ViewBlockSpec;
   refreshKey: number;
+  repoUrl?: string;
+  branch?: string;
 }) {
   const tab: HotspotTabKey = block.type === "findings" ? "findings" : block.tab || "hotspots";
   const [items, setItems] = useState<unknown[]>([]);
@@ -72,7 +76,7 @@ function FilteredListBlock({
         {items.length === 0 ? (
           <div className="empty-state">{loading ? "正在查询…" : "当前筛选条件下零告警"}</div>
         ) : (
-          renderHotspotRows(tab, items)
+          renderHotspotRows(tab, items, repoUrl, branch)
         )}
       </div>
     </section>
@@ -146,6 +150,7 @@ export function CustomCabin({ repoId, view, overview, axisMode, refreshKey }: Cu
             activeMetric={effActive}
             compareMetric={compareMetric || b.compare || null}
             authorFilter={null}
+            repoUrl={overview.repo.repoUrl}
             catalog={catalog}
             customFactors={defs}
             titleOverride={b.title}
@@ -162,7 +167,14 @@ export function CustomCabin({ repoId, view, overview, axisMode, refreshKey }: Cu
           style={listBlocks.length === 1 ? { display: "grid", gap: 14 } : undefined}
         >
           {listBlocks.map((b, idx) => (
-            <FilteredListBlock key={`list-${idx}`} repoId={repoId} block={b} refreshKey={refreshKey} />
+            <FilteredListBlock
+              key={`list-${idx}`}
+              repoId={repoId}
+              block={b}
+              refreshKey={refreshKey}
+              repoUrl={overview.repo.repoUrl}
+              branch={overview.repo.defaultBranch}
+            />
           ))}
         </div>
       )}

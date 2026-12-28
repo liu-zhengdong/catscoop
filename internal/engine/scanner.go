@@ -47,6 +47,8 @@ type AuthorSummary struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Email       string `json:"email,omitempty"`
+	Handle      string `json:"handle,omitempty"`
+	Avatar      string `json:"avatar,omitempty"`
 	Color       string `json:"color"`
 	Initials    string `json:"initials"`
 	Commits     int    `json:"commits"`
@@ -563,6 +565,7 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 			return nil, err
 		}
 	}
+	brand := resolveScanIdentity(st, repoID, absPath, spec, rep.authors, rep.commitRows)
 	evoReport := buildEvoReport(absPath, rep.curFiles, rep.headMetrics, rep.headOuter, findings, rep.fixHotspots, latestCommit.Metrics)
 	latestB, _ := json.Marshal(latestCommit.Metrics)
 	outerB, _ := json.Marshal(rep.headOuter)
@@ -599,6 +602,9 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		Sparkline:     spark,
 		UpdatedAt:     now,
 		ScanStatus:    "ready",
+		BrandTitle:    brand.Title,
+		IconPath:      brand.IconPath,
+		RepoURL:       brand.RepoURL,
 	}
 	snapRec := store.RepoSnapshot{
 		RepoID:        repoID,

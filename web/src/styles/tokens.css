@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "PingFang SC", Helvetica, Arial, sans-serif;
+  --font-body: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Helvetica, Arial, sans-serif;
   --font-mono: "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
 
   --canvas: #f4f3ef;
@@ -14,27 +14,29 @@
 
   --ink-strong: #171715;
   --ink: #37352f;
-  --ink-2: rgba(55, 53, 47, 0.72);
-  --ink-3: rgba(55, 53, 47, 0.60);
+  --ink-2: rgba(55, 53, 47, 0.76);
+  --ink-3: rgba(55, 53, 47, 0.64);
   --hairline: rgba(48, 44, 38, 0.085);
   --grid-line: rgba(48, 44, 38, 0.072);
-  --axis-ink: rgba(55, 53, 47, 0.58);
-  --crosshair: rgba(23, 23, 21, 0.3);
+  --axis-ink: rgba(55, 53, 47, 0.62);
+  --crosshair: rgba(23, 23, 21, 0.30);
+  --pin-bg: #ffffff;
+  --pin-border: rgba(25, 25, 23, 0.12);
 
   --blue: #2383e2;
   --blue-ink: #196ec2;
-  --blue-tint: rgba(35, 131, 226, 0.1);
+  --blue-tint: rgba(35, 131, 226, 0.10);
   --green: #0f7b6c;
   --green-ink: #0c695c;
-  --green-tint: rgba(15, 123, 108, 0.1);
+  --green-tint: rgba(15, 123, 108, 0.10);
   --amber: #c47f17;
   --amber-ink: #9c610a;
   --amber-tint: rgba(196, 127, 23, 0.11);
   --danger: #d94343;
   --danger-ink: #b83232;
-  --danger-tint: rgba(217, 67, 67, 0.1);
+  --danger-tint: rgba(217, 67, 67, 0.10);
   --purple: #84259c;
-  --purple-tint: rgba(132, 37, 156, 0.1);
+  --purple-tint: rgba(132, 37, 156, 0.10);
 
   --lang-go: #0f7b6c;
   --lang-ts: #196ec2;
@@ -52,9 +54,9 @@
   color-scheme: dark;
   --canvas: #161614;
   --card: #201f1d;
-  --seg-bg: rgba(255, 255, 255, 0.065);
-  --hover: rgba(255, 255, 255, 0.055);
-  --selected: rgba(255, 255, 255, 0.09);
+  --seg-bg: rgba(255, 255, 255, 0.068);
+  --hover: rgba(255, 255, 255, 0.058);
+  --selected: rgba(255, 255, 255, 0.095);
   --tile-selected: rgba(59, 147, 236, 0.16);
   --tile-compare: rgba(77, 171, 154, 0.16);
   --tile-hover: #272523;
@@ -62,11 +64,13 @@
   --ink-strong: #f4f3ef;
   --ink: #dcdad6;
   --ink-2: #b0ada7;
-  --ink-3: #83807a;
+  --ink-3: #8c8982;
   --hairline: rgba(255, 255, 255, 0.085);
   --grid-line: rgba(255, 255, 255, 0.08);
-  --axis-ink: rgba(244, 243, 239, 0.45);
+  --axis-ink: rgba(244, 243, 239, 0.50);
   --crosshair: rgba(244, 243, 239, 0.34);
+  --pin-bg: #2a2826;
+  --pin-border: rgba(255, 255, 255, 0.14);
 
   --blue: #4a9df0;
   --blue-ink: #79b8f7;
@@ -122,8 +126,18 @@ button {
   cursor: pointer;
 }
 
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+a:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
