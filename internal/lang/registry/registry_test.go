@@ -221,4 +221,73 @@ public class OrderServiceImpl {
 	if !hasRule(irSvc.Findings, "java/empty-catch") {
 		t.Errorf("expected java/empty-catch in %+v", irSvc.Findings)
 	}
+
+	// 4. Enhanced-for header DAO call runs once (NOT N+1), while nested loop header or body DAO call MUST trigger;
+	//    static final constants must NOT count toward java/wide-class.
+	antiFP := []byte(`package com.demo.service;
+import java.util.List;
+public class CleanBatchService {
+    private static final String C1 = "1";
+    private static final String C2 = "2";
+    private static final String C3 = "3";
+    private static final String C4 = "4";
+    private static final String C5 = "5";
+    private static final String C6 = "6";
+    private static final String C7 = "7";
+    private static final String C8 = "8";
+    private static final String C9 = "9";
+    private static final String C10 = "10";
+    private static final String C11 = "11";
+    private static final String C12 = "12";
+    private static final String C13 = "13";
+    private static final String C14 = "14";
+    private static final String C15 = "15";
+    private static final String C16 = "16";
+    private static final String C17 = "17";
+    private static final String C18 = "18";
+    private static final String C19 = "19";
+    private static final String C20 = "20";
+    private static final String C21 = "21";
+    private static final String C22 = "22";
+    private static final String C23 = "23";
+    private static final String C24 = "24";
+    private static final String C25 = "25";
+    private static final String C26 = "26";
+    private static final String C27 = "27";
+    private static final String C28 = "28";
+    private static final String C29 = "29";
+    private static final String C30 = "30";
+    private final Object orderMapper = null;
+
+    public void batchReadOnce(List<Long> ids) {
+        for (Object row : orderMapper.findByIds(ids)) {
+            row.toString();
+        }
+        for (int i = orderMapper.countAll(); i > 0; i--) {
+            String.valueOf(i);
+        }
+    }
+
+    public void nestedLoopHeaderIsStillNPlusOne(List<Long> parents) {
+        for (Long p : parents) {
+            for (Object child : orderMapper.findByParent(p)) {
+                child.toString();
+            }
+        }
+    }
+}
+`)
+	irAnti, _ := registry.Analyze("src/main/java/com/demo/service/CleanBatchService.java", antiFP)
+	if hasRule(irAnti.Findings, "java/wide-class") {
+		t.Errorf("static final constants must not trigger java/wide-class: %+v", irAnti.Findings)
+	}
+	daoHits := 0
+	for _, f := range irAnti.Findings {
+		if f.Rule == "java/loop-dao-call" {
+			daoHits++
+		}
+	}
+	if daoHits != 1 {
+		t.Errorf("expected exactly 1 java/loop-dao-call (nested loop only), got %d: %+v", daoHits, irAnti.Findings)
+	}
 }
