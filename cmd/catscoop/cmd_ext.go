@@ -174,6 +174,114 @@ func runSkill(args []string) error {
 	return nil
 }
 
+func runTargets(args []string) error {
+	fs := flag.NewFlagSet("targets", flag.ExitOnError)
+	top := fs.Int("top", 12, "max prioritized targets to return")
+	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
+	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
+	ciMode := fs.Bool("ci", false, "run CI-stage probes")
+	localMode := fs.Bool("local", false, "force local-stage probes")
+	asJSON := fs.Bool("json", false, "output JSON")
+	_ = parseFlexible(fs, args)
+
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	stage := engine.DetectStage(*ciMode, *localMode)
+	scan, err := engine.ScanWorkspace(dir)
+	if err != nil {
+		return err
+	}
+	if err := engine.ApplyWorkspaceSpec(scan, !*noProbes, stage); err != nil {
+		return err
+	}
+	var ratchet *engine.Ratchet
+	rPath := *ratchetFile
+	if !filepath.IsAbs(rPath) {
+		rPath = filepath.Join(scan.RootDir, rPath)
+	}
+	if r, err := engine.LoadRatchet(rPath); err == nil {
+		ratchet = r
+	}
+	rep := engine.CollectTargets(scan, ratchet, stage, *top)
+	if *asJSON {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	fmt.Printf("CatScoop 进化靶点 Top %d · %s (%.1fms)\n", rep.Total, rep.RootDir, rep.ElapsedMs)
+	if len(rep.Targets) == 0 {
+		fmt.Println("  当前无待治理靶点（红线 0、棘轮宽裕、无高复杂度热点）")
+		return nil
+	}
+	for i, t := range rep.Targets {
+		loc := t.Path
+		if t.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", t.Path, t.Line)
+		}
+		fmt.Printf("  %2d. [%s][%s] %s — %s\n", i+1, strings.ToUpper(t.Severity), t.Kind, loc, t.Reason)
+		for _, ev := range t.Evidence {
+			fmt.Printf("      %s\n", ev)
+		}
+	}
+	return nil
+}
+
+func runJudge(args []string) error {
+	fs := flag.NewFlagSet("judge", flag.ExitOnError)
+	against := fs.String("against", "HEAD", "baseline git ref to compare against (e.g. HEAD, main, origin/main, <sha>)")
+	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
+	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
+	ciMode := fs.Bool("ci", false, "run CI-stage probes")
+	localMode := fs.Bool("local", false, "force local-stage probes")
+	allowTestDrop := fs.Bool("allow-test-drop", false, "do not reject when AST test count decreases")
+	format := fs.String("format", "text", "output format: text | json | markdown")
+	asJSON := fs.Bool("json", false, "shorthand for --format json")
+	dbPath := fs.String("data", defaultDBPath(), "optional SQLite DB path for baseline probe metrics")
+	_ = parseFlexible(fs, args)
+
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	rPath := *ratchetFile
+	if rPath != "" && !filepath.IsAbs(rPath) {
+		rPath = filepath.Join(absDir, rPath)
+	}
+	outFmt := *format
+	if *asJSON {
+		outFmt = "json"
+	}
+	rep, err := engine.JudgeWorkspace(absDir, engine.JudgeOptions{
+		BaseRef:       *against,
+		Stage:         engine.DetectStage(*ciMode, *localMode),
+		RunProbes:     !*noProbes,
+		AllowTestDrop: *allowTestDrop,
+		RatchetPath:   rPath,
+		DBPath:        *dbPath,
+	})
+	if err != nil {
+		return err
+	}
+	out, err := engine.FormatJudgeReport(rep, outFmt)
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	switch rep.Verdict {
+	case engine.VerdictReject:
+		os.Exit(1)
+	case engine.VerdictNoop:
+		os.Exit(2)
+	}
+	return nil
+}
+
 func persistCustomMetrics(dbPath, absDir, commitRef string, values map[string]float64) error {
 	st, err := store.Open(dbPath)
 	if err != nil {

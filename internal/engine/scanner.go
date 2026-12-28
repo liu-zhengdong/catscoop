@@ -174,7 +174,16 @@ func ScanWorkspace(rootDir string) (*WorkspaceScan, error) {
 	if err != nil {
 		return nil, err
 	}
+	return buildWorkspaceScan(absRoot, paths, func(rel string) []byte {
+		src, err := os.ReadFile(filepath.Join(absRoot, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil
+		}
+		return src
+	}, t0), nil
+}
 
+func buildWorkspaceScan(absRoot string, paths []string, readSrc func(rel string) []byte, t0 time.Time) *WorkspaceScan {
 	results := make([]*lang.FileIR, len(paths))
 	workers := runtime.GOMAXPROCS(0)
 	if workers > len(paths) && len(paths) > 0 {
@@ -192,8 +201,8 @@ func ScanWorkspace(rootDir string) (*WorkspaceScan, error) {
 			defer wg.Done()
 			for idx := range ch {
 				rel := paths[idx]
-				src, err := os.ReadFile(filepath.Join(absRoot, filepath.FromSlash(rel)))
-				if err != nil {
+				src := readSrc(rel)
+				if src == nil {
 					continue
 				}
 				if ir, ok := registry.Analyze(rel, src); ok {
@@ -230,8 +239,9 @@ func ScanWorkspace(rootDir string) (*WorkspaceScan, error) {
 		Findings:      findings,
 		Duplicates:    dup.TopPairs(30),
 		DetectedLangs: detectLangList(metrics.LangLOC),
+		CustomMetrics: map[string]float64{},
 		ElapsedMs:     float64(time.Since(t0).Microseconds()) / 1000.0,
-	}, nil
+	}
 }
 
 func detectLangList(langLOC map[string]int) []string {

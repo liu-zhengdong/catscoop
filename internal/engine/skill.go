@@ -18,6 +18,8 @@ CatScoop 内核提供 Go / TypeScript·React / Java 的零编译 AST 底座、Gi
 ` + "```sh" + `
 catscoop query [dir]                                # 查当前结构/自定义指标与棘轮余量（JSON）
 catscoop hotspots [dir] --json                      # 查 AST 红线、复杂度病灶、巨石与重复
+catscoop targets [dir] [--top 12] [--json]          # 确定性输出最高杠杆重构靶点
+catscoop judge [dir] --against main [--json]        # 对比基线客观裁决 PROMOTE(0) / REJECT(1) / NOOP(2)
 catscoop check [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
 catscoop ratchet [dir] [--init]                     # 初始化或单向收紧棘轮基线（只许变好）
 catscoop probe run [dir] --save                     # 单独跑自定义探针并落库到当前 commit
@@ -68,5 +70,8 @@ catscoop serve [dir]                                # 启动动态工作台（�
 
 1. **只紧不松**：绝不通过手动调大 ` + "`.catscoop.ratchet.json`" + ` 躲避红灯；真正重构瘦身后运行 ` + "`catscoop ratchet`" + ` 单向收紧水位。
 2. **反馈即升尺**：用户每指出一类漏网隐患，优先沉淀为一条探针 + ` + "`ratchet: true`" + `（或 ` + "`severity: hard`" + ` 发现），确保换下一只 Agent 也能被同一把尺子兜住。
-3. **先查后改**：开启重构轮次前先跑 ` + "`catscoop query`" + ` 与 ` + "`catscoop hotspots --json`" + ` 找最高杠杆靶点；改完跑 ` + "`catscoop check`" + ` 客观验分，未过门禁不合入。
+3. **三步自动演进闭环**：
+   - 选题：跑 ` + "`catscoop targets --json`" + ` 挑最高杠杆靶点（硬红线 > 棘轮贴线 > 警告/重复 > 复杂病灶）；
+   - 改造：在独立分支动手重构并跑通项目单测；
+   - 裁决：跑 ` + "`catscoop judge --against main`" + `（` + "`PROMOTE`" + ` 退出码 0 → 合入并 ` + "`catscoop ratchet`" + ` 锁死新高度；` + "`REJECT`" + ` 退出码 1 或 ` + "`NOOP`" + ` 退出码 2 → 记录死因并丢弃实验分支）。
 `

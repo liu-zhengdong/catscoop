@@ -19,13 +19,17 @@ CatScoop 将边界切在最薄的四个正交原语上：
 catscoop check    [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
 catscoop ratchet  [dir] [--init] [--ci|--local]
 
-# 2. 自定义探针、外部打点与 Agent 查询
+# 2. RSI 递归自进化客观裁决与自动选题（纯内存扫描基线 ref，不污染工作区）
+catscoop targets  [dir] [--top 12] [--json]
+catscoop judge    [dir] --against main [--format text|json|markdown]  # 退出码: 0=PROMOTE 1=REJECT 2=NOOP
+
+# 3. 自定义探针、外部打点与 Agent 查询
 catscoop probe run  [dir] [--save] [--commit HEAD]
 catscoop metric push [dir] binary_mb=18.2 cold_start_ms=420 [--commit HEAD]
 catscoop query      [dir] [--range 60]
 catscoop skill      [--install [dir]]
 
-# 3. 历史回放、基准/CI 同步与动态工作台
+# 4. 历史回放、基准/CI 同步与动态工作台
 catscoop scan   [dir...] [--limit 200]
 catscoop bench  record|import [dir] [--file bench-history.json]
 catscoop ci     sync [dir] [--limit 60]

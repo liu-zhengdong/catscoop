@@ -41,6 +41,10 @@ func main() {
 		err = runRatchet(args)
 	case "hotspots":
 		err = runHotspots(args)
+	case "targets":
+		err = runTargets(args)
+	case "judge":
+		err = runJudge(args)
 	case "probe":
 		err = runProbe(args)
 	case "metric":
@@ -77,6 +81,8 @@ func printUsage() {
 
 用法:
   catscoop check    [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
+  catscoop judge    [dir] [--against HEAD|main|<sha>] [--format text|json|markdown] [--allow-test-drop]
+  catscoop targets  [dir] [--top 12] [--ci|--local] [--json]
   catscoop ratchet  [dir] [--init] [--ci|--local] [--no-probes] [--ratchet-file .catscoop.ratchet.json]
   catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java] [--json]
   catscoop probe    run [dir] [--stage all|local|ci] [--save] [--commit HEAD] [--data ~/.catscoop/catscoop.db]
