@@ -8,6 +8,8 @@ export interface CommitMetrics {
   bizLoc: number;
   testLoc: number;
   totalLoc: number;
+  testCases: number;
+  testRatio: number;
   wFileLoc: number;
   bigFiles: number;
   longFuncs: number;
@@ -17,10 +19,22 @@ export interface CommitMetrics {
   hardFindings: number;
   warnFindings: number;
   debtMarkers: number;
+  testSkips: number;
   dupLines: number;
   dupRate: number;
+  bootKB: number;
+  wsKB: number;
+  cogTokK: number;
   mass20: number;
   churnRate: number;
+  reworkRate: number;
+  adrChanged?: boolean;
+  adrChanges20: number;
+  innerFixes?: number;
+  ciSec?: number | null;
+  ciConclusion?: string;
+  ciRunId?: number;
+  langTests?: Record<string, number>;
 }
 
 export interface RepoRecord {
@@ -76,6 +90,7 @@ export interface OverviewResponse {
     branch?: string;
     commitCount?: number;
     langLoc?: Record<string, number>;
+    langTests?: Record<string, number>;
     latest?: CommitMetrics;
     blobsCached?: number;
     blobsParsed?: number;
@@ -83,6 +98,8 @@ export interface OverviewResponse {
   };
   authors: AuthorSummary[];
   commits: CommitRow[];
+  ciMeasured?: number;
+  benchCount?: number;
 }
 
 export interface ModuleNode {
@@ -103,7 +120,7 @@ export interface ModuleNode {
 export interface ModuleEdge {
   src: number;
   dst: number;
-  kind: number; // 0=healthy, 1=net, 2=cycle
+  kind: number;
 }
 
 export interface LayerViolation {
@@ -171,6 +188,15 @@ export interface HotspotItem {
   branches?: number;
 }
 
+export interface SubsystemGrowthItem {
+  module: string;
+  lang: string;
+  files: number;
+  loc: number;
+  deltaLoc: number;
+  deltaPct: number;
+}
+
 export interface MonolithItem {
   path: string;
   lang: string;
@@ -195,4 +221,77 @@ export interface HotspotsResponse<T> {
   tab: string;
   total: number;
   items: T[];
+}
+
+export interface EvoReport {
+  ratchet: {
+    hasFile: boolean;
+    fileBuffer: number;
+    exemptFiles: number;
+    monoliths: number;
+    headroomZero: number;
+    files: { path: string; lang: string; loc: number; limit: number; headroom: number }[];
+  };
+  targets: {
+    kind: string;
+    severity: string;
+    path: string;
+    line?: number;
+    reason: string;
+    evidence?: string[];
+  }[];
+  fixHotspots: {
+    path: string;
+    lang: string;
+    fixCount: number;
+    reworkCount: number;
+    totalCount: number;
+    loc: number;
+  }[];
+  ruleBreakdown: {
+    rule: string;
+    severity: string;
+    lang: string;
+    count: number;
+  }[];
+  meta: {
+    activeRules: number;
+    hardFindings: number;
+    warnFindings: number;
+    cycleNodes: number;
+    fixHotspotCount: number;
+    benchCount: number;
+    ciCount: number;
+  };
+}
+
+export interface BenchMetric {
+  ns?: number;
+  bytes?: number;
+  allocs?: number;
+  val?: number;
+  unit?: string;
+}
+
+export interface NormalizedBenchRow {
+  hash: string;
+  fullHash: string;
+  tag?: string;
+  ts: number;
+  msg?: string;
+  env?: string;
+  perfIdx: number | null;
+  memIdx: number | null;
+  memWorstRatio: number | null;
+  memWorstKey?: string;
+  go?: Record<string, BenchMetric>;
+  web?: Record<string, number>;
+}
+
+export interface PerfReport {
+  records: NormalizedBenchRow[];
+  goKeys?: string[];
+  webKeys?: string[];
+  goCount: number;
+  webCount: number;
 }

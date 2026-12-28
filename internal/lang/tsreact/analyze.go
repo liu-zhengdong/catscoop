@@ -259,6 +259,24 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 		for _, spec := range importOrder {
 			ir.Imports = append(ir.Imports, lang.ImportRef{Spec: spec, Runtime: importMap[spec]})
 		}
+		var countTests func(n *gts.Node)
+		countTests = func(n *gts.Node) {
+			if n == nil {
+				return
+			}
+			if n.Type(l) == "call_expression" {
+				if fn := n.ChildByFieldName("function", l); fn != nil {
+					txt := fn.Text(src)
+					if txt == "it" || txt == "test" || txt == "it.only" || txt == "test.only" {
+						ir.TestCases++
+					}
+				}
+			}
+			for i := 0; i < n.ChildCount(); i++ {
+				countTests(n.Child(i))
+			}
+		}
+		countTests(root)
 		return ir
 	}
 

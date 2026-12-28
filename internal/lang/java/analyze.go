@@ -43,8 +43,8 @@ var (
 		"DeleteMapping":  "DELETE",
 		"PatchMapping":   "PATCH",
 	}
-	daoSuffixes        = []string{"Mapper", "Repository", "Dao", "DAO"}
-	externalPkgPrefix  = []string{"java.", "javax.", "jakarta.", "org.springframework.", "org.slf4j.", "org.apache.", "com.fasterxml.", "lombok.", "io.swagger.", "cn.hutool."}
+	daoSuffixes       = []string{"Mapper", "Repository", "Dao", "DAO"}
+	externalPkgPrefix = []string{"java.", "javax.", "jakarta.", "org.springframework.", "org.slf4j.", "org.apache.", "com.fasterxml.", "lombok.", "io.swagger.", "cn.hutool."}
 )
 
 func isExternalJavaImport(imp string) bool {
@@ -315,6 +315,9 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 						if idx := strings.LastIndex(an, "."); idx >= 0 {
 							an = an[idx+1:]
 						}
+					}
+					if an == "Test" || an == "ParameterizedTest" || an == "RepeatedTest" {
+						ir.TestCases++
 					}
 					if method, ok := routeAnnos[an]; ok && !isTest {
 						sub := firstStringLit(mc, l, src)

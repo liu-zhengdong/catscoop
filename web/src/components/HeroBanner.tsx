@@ -2,15 +2,19 @@ import { LayoutGrid, Moon, Plus, RefreshCw, Sun } from "lucide-react";
 import { fmtDate } from "../lib/metrics";
 import type { CommitMetrics, RepoRecord } from "../lib/types";
 
+export type CabinKey = "struct" | "perf" | "evo";
+
 interface HeroBannerProps {
   repos: RepoRecord[];
   activeRepo: RepoRecord | null;
   latest?: CommitMetrics;
+  cabin: CabinKey;
   axisMode: "commit" | "time";
   range: "60" | "180" | "all";
   theme: "light" | "dark";
   scanning: boolean;
   onSelectRepo: (id: string | null) => void;
+  onCabinChange: (c: CabinKey) => void;
   onAxisChange: (mode: "commit" | "time") => void;
   onRangeChange: (r: "60" | "180" | "all") => void;
   onToggleTheme: () => void;
@@ -18,56 +22,51 @@ interface HeroBannerProps {
   onOpenAdd: () => void;
 }
 
+function HeroBackdrop() {
+  return (
+    <div className="hero-art" aria-hidden="true">
+      <svg width="100%" height="100%" viewBox="0 0 1440 220" preserveAspectRatio="none" fill="none">
+        <defs>
+          <radialGradient id="csGlow1" cx="12%" cy="10%" r="55%">
+            <stop offset="0%" stopColor="#d4845a" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#d4845a" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id="csGlow2" cx="84%" cy="18%" r="48%">
+            <stop offset="0%" stopColor="#4dab9a" stopOpacity="0.18" />
+            <stop offset="100%" stopColor="#4dab9a" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <rect width="1440" height="220" fill="url(#csGlow1)" />
+        <rect width="1440" height="220" fill="url(#csGlow2)" />
+        <path d="M-40 165 C 210 110, 420 195, 710 132 C 980 74, 1210 156, 1490 96" stroke="#e4a474" strokeOpacity="0.16" strokeWidth="1.2" />
+        <path d="M-40 134 C 190 88, 390 164, 690 104 C 960 50, 1180 128, 1490 66" stroke="#68c9b8" strokeOpacity="0.14" strokeWidth="1" strokeDasharray="4 5" />
+      </svg>
+    </div>
+  );
+}
+
 export function HeroBanner({
   repos,
   activeRepo,
   latest,
+  cabin,
   axisMode,
   range,
   theme,
   scanning,
   onSelectRepo,
+  onCabinChange,
   onAxisChange,
   onRangeChange,
   onToggleTheme,
   onRescan,
   onOpenAdd,
 }: HeroBannerProps) {
-  const isWarn = latest
-    ? latest.complexity >= 1.5 || latest.hardFindings > 0 || latest.cycleNodes > 0
-    : false;
+  const isWarn = latest ? latest.complexity >= 1.5 || latest.hardFindings > 0 || latest.cycleNodes > 0 : false;
 
   return (
     <header className="hero-banner">
-      <div className="hero-art" aria-hidden="true">
-        <svg width="100%" height="100%" viewBox="0 0 1440 220" preserveAspectRatio="none" fill="none">
-          <defs>
-            <radialGradient id="csGlow1" cx="12%" cy="10%" r="55%">
-              <stop offset="0%" stopColor="#d4845a" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#d4845a" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id="csGlow2" cx="84%" cy="18%" r="48%">
-              <stop offset="0%" stopColor="#4dab9a" stopOpacity="0.18" />
-              <stop offset="100%" stopColor="#4dab9a" stopOpacity="0" />
-            </radialGradient>
-          </defs>
-          <rect width="1440" height="220" fill="url(#csGlow1)" />
-          <rect width="1440" height="220" fill="url(#csGlow2)" />
-          <path
-            d="M-40 165 C 210 110, 420 195, 710 132 C 980 74, 1210 156, 1490 96"
-            stroke="#e4a474"
-            strokeOpacity="0.16"
-            strokeWidth="1.2"
-          />
-          <path
-            d="M-40 134 C 190 88, 390 164, 690 104 C 960 50, 1180 128, 1490 66"
-            stroke="#68c9b8"
-            strokeOpacity="0.14"
-            strokeWidth="1"
-            strokeDasharray="4 5"
-          />
-        </svg>
-      </div>
+      <HeroBackdrop />
 
       <div className="hero-inner">
         <div className="brand">
@@ -124,6 +123,28 @@ export function HeroBanner({
                   ))}
                 </select>
               )}
+
+              {activeRepo && (
+                <div className="seg" role="tablist" aria-label="监控视角">
+                  {(
+                    [
+                      ["struct", "工程结构"],
+                      ["perf", "性能基准"],
+                      ["evo", "进化闭环"],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      className={`seg-btn ${cabin === k ? "is-active" : ""}`}
+                      onClick={() => onCabinChange(k)}
+                      role="tab"
+                      aria-selected={cabin === k}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="brand-meta mono">
@@ -165,17 +186,19 @@ export function HeroBanner({
                   时间轴
                 </button>
               </div>
-              <div className="seg" role="group" aria-label="显示范围">
-                {(["60", "180", "all"] as const).map((r) => (
-                  <button
-                    key={r}
-                    className={`seg-btn ${range === r ? "is-active" : ""}`}
-                    onClick={() => onRangeChange(r)}
-                  >
-                    {r === "all" ? "全量" : `近 ${r}`}
-                  </button>
-                ))}
-              </div>
+              {cabin === "struct" && (
+                <div className="seg" role="group" aria-label="显示范围">
+                  {(["60", "180", "all"] as const).map((r) => (
+                    <button
+                      key={r}
+                      className={`seg-btn ${range === r ? "is-active" : ""}`}
+                      onClick={() => onRangeChange(r)}
+                    >
+                      {r === "all" ? "全量" : `近 ${r}`}
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 className="pill-btn"
                 onClick={onRescan}

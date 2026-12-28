@@ -143,6 +143,7 @@ type gitCommitEvent struct {
 	AuthorName string
 	AuthorMail string
 	Subject    string
+	Body       string
 	RawChanges []rawFileChange
 	Numstats   []numstatChange
 }
@@ -166,7 +167,7 @@ func loadFirstParentHistory(dir string, limit int) ([]gitCommitEvent, string, er
 	}
 	args = append(args,
 		"--raw", "--numstat", "--no-abbrev", "-M", "-z",
-		"--format=%x00%x01%H%x1f%ct%x1f%an%x1f%ae%x1f%s",
+		"--format=%x00%x01%H%x1f%ct%x1f%an%x1f%ae%x1f%s%x1f%b",
 	)
 	raw, err := runGit(dir, args...)
 	if err != nil {
@@ -188,12 +189,17 @@ func loadFirstParentHistory(dir string, limit int) ([]gitCommitEvent, string, er
 			continue
 		}
 		ts, _ := strconv.ParseInt(strings.TrimSpace(hdrParts[1]), 10, 64)
+		body := ""
+		if len(hdrParts) >= 6 {
+			body = hdrParts[5]
+		}
 		ev := gitCommitEvent{
 			SHA:        strings.TrimSpace(hdrParts[0]),
 			TS:         ts,
 			AuthorName: strings.TrimSpace(hdrParts[2]),
 			AuthorMail: strings.TrimSpace(hdrParts[3]),
 			Subject:    strings.TrimSpace(hdrParts[4]),
+			Body:       body,
 		}
 		for i := 1; i < len(fields); {
 			f := string(fields[i])

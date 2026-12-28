@@ -34,7 +34,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -187,10 +187,11 @@
 }
 
 .hero-select {
-  height: 32px;
-  padding: 0 28px 0 10px;
+  height: 30px;
+  max-width: 170px;
+  padding: 0 24px 0 9px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 550;
   color: #f8f5ef;
   background: rgba(255, 255, 255, 0.1);
@@ -434,6 +435,22 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 14px;
+}
+
+.evo-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.headroom-bar {
+  width: 72px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--seg-bg);
+  overflow: hidden;
+  flex-shrink: 0;
 }
 
 .overview-toolbar {
@@ -884,7 +901,8 @@
 }
 
 @media (max-width: 1120px) {
-  .kpi-strip {
+  .kpi-strip,
+  .evo-summary-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .topo-grid,
@@ -895,7 +913,8 @@
 
 @media (max-width: 720px) {
   .kpi-strip,
-  .overview-summary {
+  .overview-summary,
+  .evo-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .repo-grid {

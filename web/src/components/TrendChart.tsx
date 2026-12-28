@@ -1,22 +1,86 @@
 import { useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, GitCompare, X } from "lucide-react";
-import { ALL_METRIC_MAP, FACTOR_METRICS, fmtDate, fmtSignedK, type MetricKey } from "../lib/metrics";
+import { GitCompare, User, X } from "lucide-react";
+import {
+  ALL_METRIC_MAP,
+  COMPLEXITY_FACTORS,
+  COMPLEXITY_FACTOR_KEYS,
+  CONSERVED_FACTORS,
+  CONSERVED_FACTOR_KEYS,
+  fmtDate,
+  fmtSignedK,
+  type NumericMetricKey,
+} from "../lib/metrics";
 import type { AuthorSummary, CommitRow } from "../lib/types";
+import { CommitInspector } from "./CommitInspector";
+import {
+  CHART_H,
+  CHART_PAD,
+  CHART_W,
+  computeChartGeometry,
+  readCommitMetric,
+  type AuthorPin,
+} from "./chartMath";
 
 interface TrendChartProps {
   commits: CommitRow[];
   authors: AuthorSummary[];
   axisMode: "commit" | "time";
-  activeMetric: MetricKey;
-  compareMetric: MetricKey | null;
+  activeMetric: NumericMetricKey;
+  compareMetric: NumericMetricKey | null;
   authorFilter: string | null;
-  onSelectMetric: (k: MetricKey) => void;
+  onSelectMetric: (k: NumericMetricKey) => void;
   onClearCompare: () => void;
 }
 
-const W = 1240;
-const H = 300;
-const PAD = { top: 22, right: 56, bottom: 32, left: 56 };
+function AuthorPinsLayer({
+  pins,
+  plotH,
+  onSelectPin,
+}: {
+  pins: AuthorPin[];
+  plotH: number;
+  onSelectPin: (pin: AuthorPin) => void;
+}) {
+  return (
+    <>
+      {pins.map((pin) => {
+        const ringCol = pin.isGood ? "var(--green)" : pin.color;
+        const handleClick = (e: React.MouseEvent) => {
+          e.stopPropagation();
+          onSelectPin(pin);
+        };
+        if (pin.mode === "dot") {
+          return (
+            <g key={`${pin.authorId}-${pin.anchorIdx}`} style={{ cursor: "pointer" }} onClick={handleClick}>
+              <title>{pin.summary}</title>
+              <circle cx={pin.x} cy={pin.y} r="9.5" fill="var(--card)" stroke={ringCol} strokeWidth="1.5" />
+              <circle cx={pin.x} cy={pin.y} r="7.5" fill={pin.color} />
+              <text x={pin.x} y={pin.y + 3} textAnchor="middle" fill="#fff" fontSize="8.5" fontWeight="600">
+                {pin.initials}
+              </text>
+            </g>
+          );
+        }
+        const pinY = Math.max(18, Math.min(pin.y - 28, CHART_PAD.top + plotH - 34));
+        return (
+          <g key={`${pin.authorId}-${pin.anchorIdx}`} style={{ cursor: "pointer" }} onClick={handleClick}>
+            <title>{pin.summary}</title>
+            <line x1={pin.x} y1={pinY + 12} x2={pin.x} y2={pin.y} stroke={ringCol} strokeWidth="1" strokeDasharray="2 2" opacity="0.55" />
+            <circle cx={pin.x} cy={pin.y} r="3.5" fill={ringCol} stroke="var(--card)" strokeWidth="1.5" />
+            <rect x={pin.pillX} y={pinY - 12} width={pin.pillW} height="24" rx="12" fill="var(--card)" stroke="var(--hairline)" strokeWidth="1" />
+            <circle cx={pin.pillX + 12} cy={pinY} r="8.5" fill={pin.color} />
+            <text x={pin.pillX + 12} y={pinY + 3} textAnchor="middle" fill="#fff" fontSize="8.5" fontWeight="600">
+              {pin.initials}
+            </text>
+            <text x={pin.pillX + 25} y={pinY + 3.5} fill={pin.isGood ? "var(--green-ink)" : "var(--ink-strong)"} fontSize="10.5" fontWeight="600" className="num">
+              {pin.valLabel}
+            </text>
+          </g>
+        );
+      })}
+    </>
+  );
+}
 
 export function TrendChart({
   commits,
@@ -29,10 +93,11 @@ export function TrendChart({
   onClearCompare,
 }: TrendChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [selectedIdx, setSelectedIdx] = useState<number>(-1);
+  const [selectedIdx, setSelectedIdx] = useState(-1);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [brush, setBrush] = useState<{ start: number; end: number } | null>(null);
   const [dragStart, setDragStart] = useState<number | null>(null);
+  const [showAvatars, setShowAvatars] = useState(true);
 
   const authorMap = useMemo(() => {
     const m: Record<string, AuthorSummary> = {};
@@ -40,49 +105,15 @@ export function TrendChart({
     return m;
   }, [authors]);
 
-  const m1 = ALL_METRIC_MAP[activeMetric] || FACTOR_METRICS[0];
+  const m1 = ALL_METRIC_MAP[activeMetric] || COMPLEXITY_FACTORS[0];
   const m2 = compareMetric ? ALL_METRIC_MAP[compareMetric] : null;
   const effSelected = selectedIdx >= 0 && selectedIdx < commits.length ? selectedIdx : commits.length - 1;
   const latest = commits[commits.length - 1];
 
-  const { pts1, pts2, y1Ticks, y2Ticks, xs } = useMemo(() => {
-    const n = commits.length;
-    if (n === 0) return { pts1: "", pts2: "", y1Ticks: [] as number[], y2Ticks: [] as number[], xs: [] as number[] };
-    const plotW = W - PAD.left - PAD.right;
-    const plotH = H - PAD.top - PAD.bottom;
-
-    const minTs = commits[0].ts;
-    const maxTs = Math.max(minTs + 1, commits[n - 1].ts);
-    const xArr = commits.map((c, idx) => {
-      if (n === 1) return PAD.left + plotW / 2;
-      const t = axisMode === "time" ? (c.ts - minTs) / (maxTs - minTs) : idx / (n - 1);
-      return PAD.left + t * plotW;
-    });
-
-    const scale = (key: MetricKey) => {
-      const vals = commits.map((c) => c.m[key]);
-      let lo = Math.min(...vals);
-      let hi = Math.max(...vals);
-      if (lo === hi) {
-        lo = Math.max(0, lo - 1);
-        hi = hi + 1;
-      } else {
-        const pad = (hi - lo) * 0.1;
-        lo = Math.max(0, lo - pad);
-        hi = hi + pad;
-      }
-      const ticks = [0, 0.33, 0.66, 1].map((r) => lo + (hi - lo) * r);
-      const pts = commits.map((c, i) => {
-        const y = PAD.top + plotH - ((c.m[key] - lo) / (hi - lo)) * plotH;
-        return `${xArr[i].toFixed(1)},${y.toFixed(1)}`;
-      });
-      return { pts: pts.join(" "), ticks };
-    };
-
-    const s1 = scale(m1.key);
-    const s2 = m2 ? scale(m2.key) : null;
-    return { pts1: s1.pts, pts2: s2?.pts || "", y1Ticks: s1.ticks, y2Ticks: s2?.ticks || [], xs: xArr };
-  }, [commits, axisMode, m1.key, m2]);
+  const geom = useMemo(
+    () => computeChartGeometry(commits, axisMode, m1, m2, showAvatars, authorFilter, authorMap),
+    [commits, axisMode, m1, m2, showAvatars, authorFilter, authorMap],
+  );
 
   if (commits.length === 0) {
     return <div className="card chart-card empty-state">暂无历史提交快照</div>;
@@ -90,13 +121,14 @@ export function TrendChart({
 
   const nearestIndex = (clientX: number) => {
     const svg = svgRef.current;
-    if (!svg || xs.length === 0) return 0;
+    if (!svg || geom.xs.length === 0) return 0;
     const rect = svg.getBoundingClientRect();
-    const xSvg = ((clientX - rect.left) / rect.width) * W;
+    const xSvg = ((clientX - rect.left) / rect.width) * CHART_W;
     let best = 0;
     let bestDist = Infinity;
-    for (let i = 0; i < xs.length; i++) {
-      const d = Math.abs(xs[i] - xSvg);
+    for (let i = 0; i < geom.xs.length; i++) {
+      if (m1.sparse && geom.ys1[i] === null) continue;
+      const d = Math.abs(geom.xs[i] - xSvg);
       if (d < bestDist) {
         bestDist = d;
         best = i;
@@ -105,50 +137,33 @@ export function TrendChart({
     return best;
   };
 
-  const handleMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
-    const idx = nearestIndex(e.clientX);
-    setDragStart(idx);
-  };
-
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const idx = nearestIndex(e.clientX);
-    setHoverIdx(idx);
-    if (dragStart !== null && idx !== dragStart) {
-      setBrush({ start: Math.min(dragStart, idx), end: Math.max(dragStart, idx) });
-    }
-  };
-
-  const handleMouseUp = () => {
-    if (dragStart !== null) {
-      if (!brush || brush.start === brush.end) {
-        setSelectedIdx(dragStart);
-        setBrush(null);
-      }
-      setDragStart(null);
-    }
-  };
-
-  const plotH = H - PAD.top - PAD.bottom;
-  const activeCommit = commits[effSelected];
-  const prevCommit = commits[Math.max(0, effSelected - 1)];
+  const plotH = CHART_H - CHART_PAD.top - CHART_PAD.bottom;
   const hoveredCommit = hoverIdx !== null ? commits[hoverIdx] : null;
-  const inspKeys: MetricKey[] = ["complexity", "hardFindings", "couplingEdges", "churnRate", "dupRate", "bizLoc"];
-
-  const brushC0 = brush ? commits[brush.start] : null;
-  const brushC1 = brush ? commits[brush.end] : null;
+  const factorList = COMPLEXITY_FACTOR_KEYS.has(activeMetric)
+    ? COMPLEXITY_FACTORS
+    : CONSERVED_FACTOR_KEYS.has(activeMetric)
+      ? CONSERVED_FACTORS
+      : null;
 
   return (
     <div className="card chart-card">
       <div className="chart-toolbar">
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
           <span className="chart-title">{m2 ? `${m1.name} vs ${m2.name}` : m1.name}</span>
-          <span className="chart-subtitle">{m1.desc} · 拖拽图表可框选区间体检</span>
+          <span className="chart-subtitle">
+            {m1.desc}
+            {m1.sparse ? ` · 实测 ${geom.validCount} 次` : ""}
+          </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className="badge badge-neutral">
             <span style={{ width: 7, height: 7, borderRadius: 99, background: m1.color }} />
             {m1.name}
           </span>
+          <button className={`pill-btn ${showAvatars ? "is-on" : ""}`} onClick={() => setShowAvatars((v) => !v)}>
+            <User size={13} />
+            节点头像
+          </button>
           {m2 && (
             <button className="pill-btn is-on" onClick={onClearCompare}>
               <GitCompare size={13} />
@@ -159,300 +174,151 @@ export function TrendChart({
         </div>
       </div>
 
-      {/* Sub-factor drill-down bar */}
-      <div className="factor-bar">
-        {FACTOR_METRICS.map((fm) => (
-          <button
-            key={fm.key}
-            className={`factor-btn ${activeMetric === fm.key ? "is-active" : ""}`}
-            onClick={() => onSelectMetric(fm.key)}
-          >
-            <span>{fm.short}</span>
-            <span className="mono">{fm.fmt(latest.m[fm.key])}</span>
-          </button>
-        ))}
-      </div>
+      {factorList && (
+        <div className="factor-bar">
+          {factorList.map((fm) => (
+            <button key={fm.key} className={`factor-btn ${activeMetric === fm.key ? "is-active" : ""}`} onClick={() => onSelectMetric(fm.key)}>
+              <span>{fm.short}</span>
+              <span className="mono">{fm.fmt(latest.m[fm.key] as number | undefined)}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="chart-stage">
         <svg
           ref={svgRef}
           className="chart-svg"
-          viewBox={`0 0 ${W} ${H}`}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
+          viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+          onMouseDown={(e) => setDragStart(nearestIndex(e.clientX))}
+          onMouseMove={(e) => {
+            const idx = nearestIndex(e.clientX);
+            setHoverIdx(idx);
+            if (dragStart !== null && idx !== dragStart) setBrush({ start: Math.min(dragStart, idx), end: Math.max(dragStart, idx) });
+          }}
+          onMouseUp={() => {
+            if (dragStart !== null) {
+              if (!brush || brush.start === brush.end) {
+                setSelectedIdx(dragStart);
+                setBrush(null);
+              }
+              setDragStart(null);
+            }
+          }}
           onMouseLeave={() => {
             setHoverIdx(null);
             setDragStart(null);
           }}
         >
-          {/* Horizontal grid & Y1 ticks */}
-          {y1Ticks.map((val, idx) => {
-            const y = PAD.top + plotH - (idx / (y1Ticks.length - 1)) * plotH;
-            return (
-              <g key={idx}>
-                <line x1={PAD.left} y1={y} x2={W - PAD.right} y2={y} stroke="var(--grid-line)" strokeWidth="1" />
-                <text
-                  x={PAD.left - 8}
-                  y={y + 4}
-                  textAnchor="end"
-                  fontSize="11"
-                  fill="var(--axis-ink)"
-                  className="mono"
-                >
-                  {m1.fmt(val)}
-                </text>
-                {m2 && y2Ticks[idx] !== undefined && (
-                  <text
-                    x={W - PAD.right + 8}
-                    y={y + 4}
-                    textAnchor="start"
-                    fontSize="11"
-                    fill={m2.color}
-                    className="mono"
-                  >
-                    {m2.fmt(y2Ticks[idx])}
-                  </text>
-                )}
-              </g>
-            );
-          })}
+          <defs>
+            <linearGradient id="csAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={m1.color} stopOpacity="0.16" />
+              <stop offset="100%" stopColor={m1.color} stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
 
-          {/* Brush selection band */}
-          {brush && (
-            <rect
-              x={xs[brush.start]}
-              y={PAD.top}
-              width={Math.max(4, xs[brush.end] - xs[brush.start])}
-              height={plotH}
-              fill="var(--blue-tint)"
-              rx="4"
-            />
-          )}
-
-          {/* Primary line or single-point marker */}
-          {commits.length === 1 && xs[0] !== undefined ? (
-            <g>
-              <circle cx={xs[0]} cy={PAD.top + plotH / 2} r="5.5" fill={m1.color} />
-              <text
-                x={xs[0]}
-                y={PAD.top + plotH / 2 - 14}
-                textAnchor="middle"
-                fontSize="12"
-                fill="var(--ink-2)"
-              >
-                当前仅含 1 条历史提交（浅克隆），完整仓库将渲染演化趋势线
-              </text>
-            </g>
+          {geom.validCount === 0 ? (
+            <text x={CHART_W / 2} y={CHART_H / 2} textAnchor="middle" fill="var(--axis-ink)" fontSize="13">
+              当前窗口内暂无「{m1.name}」实测样本（可运行 `catscoop ci sync` 同步或切换全量）
+            </text>
           ) : (
-            pts1 && (
-              <polyline
-                fill="none"
-                stroke={m1.color}
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={pts1}
+            <>
+              {geom.y1Ticks.map((val, idx) => {
+                const y = CHART_PAD.top + plotH - (idx / (geom.y1Ticks.length - 1)) * plotH;
+                return (
+                  <g key={idx}>
+                    <line x1={CHART_PAD.left} y1={y} x2={CHART_W - CHART_PAD.right} y2={y} stroke="var(--grid-line)" strokeDasharray={idx === 0 ? undefined : "2 3"} />
+                    <text x={CHART_PAD.left - 8} y={y + 4} textAnchor="end" fontSize="11" fill="var(--axis-ink)" className="mono">{m1.fmt(val)}</text>
+                    {m2 && geom.y2Ticks[idx] !== undefined && (
+                      <text x={CHART_W - CHART_PAD.right + 8} y={y + 4} textAnchor="start" fontSize="11" fill={m2.color} className="mono">{m2.fmt(geom.y2Ticks[idx])}</text>
+                    )}
+                  </g>
+                );
+              })}
+              {geom.zeroY !== null && <line x1={CHART_PAD.left} y1={geom.zeroY} x2={CHART_W - CHART_PAD.right} y2={geom.zeroY} stroke="var(--axis-ink)" strokeDasharray="3 3" opacity="0.55" />}
+              {geom.threshY !== null && (
+                <g>
+                  <line x1={CHART_PAD.left} y1={geom.threshY} x2={CHART_W - CHART_PAD.right} y2={geom.threshY} stroke="var(--danger)" strokeWidth="1.2" strokeDasharray="5 4" opacity="0.72" />
+                  <rect x={CHART_W - CHART_PAD.right - 92} y={geom.threshY - 19} width="90" height="16" rx="4" fill="var(--danger-tint)" />
+                  <text x={CHART_W - CHART_PAD.right - 47} y={geom.threshY - 7} textAnchor="middle" fill="var(--danger-ink)" fontSize="10.5" fontWeight="600">{m1.thresholdLabel}</text>
+                </g>
+              )}
+              {brush && (
+                <rect x={geom.xs[brush.start]} y={CHART_PAD.top} width={Math.max(4, geom.xs[brush.end] - geom.xs[brush.start])} height={plotH} fill="var(--blue-tint)" stroke="var(--blue)" strokeOpacity="0.4" rx="3" />
+              )}
+              {geom.area1 && <path d={geom.area1} fill="url(#csAreaGrad)" />}
+              {commits.length === 1 && geom.ys1[0] !== null ? (
+                <g>
+                  <circle cx={geom.xs[0]} cy={geom.ys1[0]!} r="5.5" fill={m1.color} />
+                  <text x={geom.xs[0]} y={geom.ys1[0]! - 14} textAnchor="middle" fontSize="12" fill="var(--ink-2)">当前仅含 1 条历史提交（浅克隆），完整仓库将渲染演化趋势线</text>
+                </g>
+              ) : (
+                geom.line1 && <path d={geom.line1} fill="none" stroke={m1.color} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+              )}
+              {m2 && geom.line2 && <path d={geom.line2} fill="none" stroke={m2.color} strokeWidth="1.8" strokeDasharray="4 3" opacity="0.88" />}
+              {commits.map((c, idx) => {
+                const y = geom.ys1[idx];
+                if (y === null) return null;
+                if (m1.sparse) return <circle key={c.hash} cx={geom.xs[idx]} cy={y} r="3.8" fill={authorMap[c.a]?.color || m1.color} stroke="var(--card)" strokeWidth="1.4" />;
+                if (CONSERVED_FACTOR_KEYS.has(m1.key) && c.m.adrChanged) return <circle key={c.hash} cx={geom.xs[idx]} cy={y} r="4.2" fill="var(--danger)" stroke="var(--card)" strokeWidth="1.5"><title>改动规则/ADR</title></circle>;
+                if (authorFilter && c.a === authorFilter) return <circle key={c.hash} cx={geom.xs[idx]} cy={y} r="3.4" fill={authorMap[c.a]?.color || "var(--blue)"} stroke="var(--card)" strokeWidth="1.2" />;
+                if (c.bizNet < -300) return <circle key={c.hash} cx={geom.xs[idx]} cy={y} r="3.1" fill="var(--green)" stroke="var(--card)" strokeWidth="1.2"><title>显著瘦身 {fmtSignedK(c.bizNet)}</title></circle>;
+                return null;
+              })}
+              <AuthorPinsLayer
+                pins={geom.pins}
+                plotH={plotH}
+                onSelectPin={(pin) => {
+                  setBrush(pin.count > 1 ? { start: Math.max(0, pin.localStart - 1), end: pin.anchorIdx } : null);
+                  setSelectedIdx(pin.anchorIdx);
+                }}
               />
-            )
+              {geom.xs[effSelected] !== undefined && <line x1={geom.xs[effSelected]} y1={CHART_PAD.top} x2={geom.xs[effSelected]} y2={CHART_H - CHART_PAD.bottom} stroke="var(--crosshair)" strokeDasharray="3 3" />}
+              {hoverIdx !== null && geom.xs[hoverIdx] !== undefined && <line x1={geom.xs[hoverIdx]} y1={CHART_PAD.top} x2={geom.xs[hoverIdx]} y2={CHART_H - CHART_PAD.bottom} stroke="var(--blue)" strokeOpacity="0.45" strokeWidth="1.2" />}
+              {[0, Math.floor((commits.length - 1) / 4), Math.floor((commits.length - 1) / 2), Math.floor(((commits.length - 1) * 3) / 4), commits.length - 1]
+                .filter((v, i, arr) => arr.indexOf(v) === i && commits[v])
+                .map((idx) => (
+                  <text key={idx} x={geom.xs[idx]} y={CHART_H - 8} textAnchor={idx === 0 ? "start" : idx === commits.length - 1 ? "end" : "middle"} fontSize="11" fill="var(--axis-ink)" className="mono">
+                    {axisMode === "time" ? fmtDate(commits[idx].ts) : `#${commits[idx].i} (${fmtDate(commits[idx].ts)})`}
+                  </text>
+                ))}
+            </>
           )}
-
-          {/* Secondary overlay line */}
-          {m2 && pts2 && (
-            <polyline
-              fill="none"
-              stroke={m2.color}
-              strokeWidth="1.9"
-              strokeDasharray="5 4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={pts2}
-            />
-          )}
-
-          {/* Author highlight dots when filtered */}
-          {authorFilter &&
-            commits.map((c, idx) => {
-              if (c.a !== authorFilter) return null;
-              const lo = y1Ticks[0];
-              const hi = y1Ticks[y1Ticks.length - 1];
-              const y = PAD.top + plotH - ((c.m[m1.key] - lo) / Math.max(0.0001, hi - lo)) * plotH;
-              return <circle key={c.hash} cx={xs[idx]} cy={y} r="3.5" fill={authorMap[c.a]?.color || "var(--blue)"} />;
-            })}
-
-          {/* Selected commit vertical marker */}
-          {xs[effSelected] !== undefined && (
-            <line
-              x1={xs[effSelected]}
-              y1={PAD.top}
-              x2={xs[effSelected]}
-              y2={H - PAD.bottom}
-              stroke="var(--crosshair)"
-              strokeDasharray="3 3"
-              strokeWidth="1"
-            />
-          )}
-
-          {/* Hover crosshair */}
-          {hoverIdx !== null && xs[hoverIdx] !== undefined && (
-            <line
-              x1={xs[hoverIdx]}
-              y1={PAD.top}
-              x2={xs[hoverIdx]}
-              y2={H - PAD.bottom}
-              stroke="var(--blue)"
-              strokeOpacity="0.45"
-              strokeWidth="1.2"
-            />
-          )}
-
-          {/* X-axis labels */}
-          {[0, Math.floor((commits.length - 1) / 2), commits.length - 1].map((idx) => {
-            const c = commits[idx];
-            if (!c) return null;
-            return (
-              <text
-                key={idx}
-                x={xs[idx]}
-                y={H - 8}
-                textAnchor={idx === 0 ? "start" : idx === commits.length - 1 ? "end" : "middle"}
-                fontSize="11"
-                fill="var(--axis-ink)"
-                className="mono"
-              >
-                {axisMode === "time" ? fmtDate(c.ts) : `#${c.i} (${c.h})`}
-              </text>
-            );
-          })}
         </svg>
 
         {hoveredCommit && hoverIdx !== null && (
-          <div
-            className="chart-tooltip"
-            style={{
-              top: 12,
-              left: hoverIdx > commits.length * 0.65 ? 18 : undefined,
-              right: hoverIdx <= commits.length * 0.65 ? 18 : undefined,
-            }}
-          >
+          <div className="chart-tooltip" style={{ top: 12, left: hoverIdx > commits.length * 0.65 ? 18 : undefined, right: hoverIdx <= commits.length * 0.65 ? 18 : undefined }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
               <span style={{ fontWeight: 620, color: "var(--ink-strong)" }}>{hoveredCommit.authorName}</span>
-              <span className="mono" style={{ color: "var(--ink-3)" }}>
-                #{hoveredCommit.i} · {hoveredCommit.h}
-              </span>
+              <span className="mono" style={{ color: "var(--ink-3)" }}>#{hoveredCommit.i} · {hoveredCommit.h}</span>
             </div>
             <div style={{ color: "var(--ink)", marginBottom: 6, lineHeight: 1.35 }}>{hoveredCommit.s}</div>
             <div style={{ display: "flex", justifyContent: "space-between" }} className="mono">
               <span style={{ color: "var(--ink-2)" }}>{m1.name}</span>
-              <strong style={{ color: m1.color }}>{m1.fmt(hoveredCommit.m[m1.key])}</strong>
+              <strong style={{ color: m1.color }}>{m1.fmt(readCommitMetric(hoveredCommit, m1.key))}</strong>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 2 }} className="mono">
+              <span style={{ color: "var(--ink-2)" }}>工作集 / 认知负荷</span>
+              <span>{hoveredCommit.m.wsKB.toFixed(1)}KB · ~{hoveredCommit.m.cogTokK.toFixed(1)}k</span>
             </div>
             {m2 && (
               <div style={{ display: "flex", justifyContent: "space-between", marginTop: 2 }} className="mono">
                 <span style={{ color: "var(--ink-2)" }}>{m2.name}</span>
-                <strong style={{ color: m2.color }}>{m2.fmt(hoveredCommit.m[m2.key])}</strong>
+                <strong style={{ color: m2.color }}>{m2.fmt(readCommitMetric(hoveredCommit, m2.key))}</strong>
               </div>
             )}
           </div>
         )}
       </div>
 
-      {/* Commit / Brush Inspector Bar */}
-      <div className="inspector-bar">
-        {brush && brushC0 && brushC1 ? (
-          <>
-            <div className="insp-head">
-              <span className="badge badge-blue">区间体检</span>
-              <span className="insp-title mono">
-                #{brushC0.i} ({brushC0.h}) → #{brushC1.i} ({brushC1.h}) · 共 {brush.end - brush.start} 次提交
-              </span>
-              <button className="pill-btn" onClick={() => setBrush(null)}>
-                <X size={13} />
-                清除框选
-              </button>
-            </div>
-            <div className="insp-deltas">
-              {inspKeys.map((k) => {
-                const def = ALL_METRIC_MAP[k];
-                const v0 = brushC0.m[k];
-                const v1 = brushC1.m[k];
-                const d = Number((v1 - v0).toFixed(3));
-                const cls = Math.abs(d) < 0.001 ? "badge-neutral" : d < 0 ? "badge-green" : "badge-red";
-                return (
-                  <div key={k} className="delta-chip">
-                    <span className="dk">{def.short}</span>
-                    <span className="dv mono">
-                      {def.fmt(v0)} → {def.fmt(v1)}
-                    </span>
-                    <span className={`badge ${cls} mono`}>{d > 0 ? `+${d}` : d}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="insp-head">
-              <span
-                className="av"
-                style={{ background: authorMap[activeCommit.a]?.color || "var(--blue)" }}
-              >
-                {authorMap[activeCommit.a]?.initials || activeCommit.authorName.slice(0, 1)}
-              </span>
-              <span style={{ fontWeight: 620, color: "var(--ink-strong)" }}>{activeCommit.authorName}</span>
-              <span className="mono" style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                #{activeCommit.i} · {activeCommit.h} · {fmtDate(activeCommit.ts, true)}
-              </span>
-              <span className="insp-title" title={activeCommit.s}>
-                {activeCommit.s}
-              </span>
-              <span className={`badge ${activeCommit.bizNet < 0 ? "badge-green" : "badge-blue"} mono`}>
-                业务 {fmtSignedK(activeCommit.bizNet)}
-              </span>
-              <span className="badge badge-neutral mono">
-                +{activeCommit.add} / -{activeCommit.del} ({activeCommit.files} 文件)
-              </span>
-              <div style={{ display: "inline-flex", gap: 2 }}>
-                <button
-                  className="icon-btn"
-                  disabled={effSelected <= 0}
-                  onClick={() => setSelectedIdx(Math.max(0, effSelected - 1))}
-                  title="上一条提交"
-                  aria-label="上一条提交"
-                >
-                  <ChevronLeft size={15} />
-                </button>
-                <button
-                  className="icon-btn"
-                  disabled={effSelected >= commits.length - 1}
-                  onClick={() => setSelectedIdx(Math.min(commits.length - 1, effSelected + 1))}
-                  title="下一条提交"
-                  aria-label="下一条提交"
-                >
-                  <ChevronRight size={15} />
-                </button>
-              </div>
-            </div>
-            <div className="insp-deltas">
-              {inspKeys.map((k) => {
-                const def = ALL_METRIC_MAP[k];
-                const v0 = prevCommit.m[k];
-                const v1 = activeCommit.m[k];
-                const d = Number((v1 - v0).toFixed(3));
-                const cls = Math.abs(d) < 0.001 ? "badge-neutral" : d < 0 ? "badge-green" : "badge-red";
-                return (
-                  <div key={k} className="delta-chip">
-                    <span className="dk">{def.short}</span>
-                    <span className="dv mono">{def.fmt(v1)}</span>
-                    {Math.abs(d) >= 0.001 && (
-                      <span className={`badge ${cls} mono`}>{d > 0 ? `+${d}` : d}</span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </div>
+      <CommitInspector
+        commits={commits}
+        effSelected={effSelected}
+        brush={brush}
+        authorMap={authorMap}
+        onSelectIdx={setSelectedIdx}
+        onClearBrush={() => setBrush(null)}
+      />
     </div>
   );
 }

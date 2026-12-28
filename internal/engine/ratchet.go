@@ -12,16 +12,16 @@ import (
 const DefaultRatchetFile = ".catscoop.ratchet.json"
 
 type RatchetLimits struct {
-	NewFileMaxLOC       int `json:"newFileMaxLoc"`
-	FileBuffer          int `json:"fileBuffer"`
-	NewFuncMaxLOC       int `json:"newFuncMaxLoc"`
-	FuncBuffer          int `json:"funcBuffer"`
-	MaxCouplingEdges    int `json:"maxCouplingEdges"`
-	MaxCycleNodes       int `json:"maxCycleNodes"`
-	MaxDupLines         int `json:"maxDupLines"`
-	MaxHardFindings     int `json:"maxHardFindings"`
-	MaxDebtMarkers      int `json:"maxDebtMarkers"`
-	MaxLayerViolations  int `json:"maxLayerViolations"`
+	NewFileMaxLOC      int `json:"newFileMaxLoc"`
+	FileBuffer         int `json:"fileBuffer"`
+	NewFuncMaxLOC      int `json:"newFuncMaxLoc"`
+	FuncBuffer         int `json:"funcBuffer"`
+	MaxCouplingEdges   int `json:"maxCouplingEdges"`
+	MaxCycleNodes      int `json:"maxCycleNodes"`
+	MaxDupLines        int `json:"maxDupLines"`
+	MaxHardFindings    int `json:"maxHardFindings"`
+	MaxDebtMarkers     int `json:"maxDebtMarkers"`
+	MaxLayerViolations int `json:"maxLayerViolations"`
 }
 
 type Ratchet struct {

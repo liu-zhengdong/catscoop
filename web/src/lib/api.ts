@@ -1,8 +1,10 @@
 import type {
+  EvoReport,
   HotspotsResponse,
   InnerTopology,
   OuterTopology,
   OverviewResponse,
+  PerfReport,
   RepoRecord,
 } from "./types";
 
@@ -47,6 +49,14 @@ export async function fetchOuterTopology(id: string): Promise<OuterTopology> {
 
 export async function fetchInnerTopology(id: string, mod: string): Promise<InnerTopology> {
   return reqJSON(`/api/repos/${encodeURIComponent(id)}/topology/inner?module=${encodeURIComponent(mod)}`);
+}
+
+export async function fetchEvo(id: string): Promise<EvoReport> {
+  return reqJSON(`/api/repos/${encodeURIComponent(id)}/evo`);
+}
+
+export async function fetchPerf(id: string): Promise<PerfReport> {
+  return reqJSON(`/api/repos/${encodeURIComponent(id)}/perf`);
 }
 
 export async function fetchHotspots<T>(

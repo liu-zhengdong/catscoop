@@ -123,6 +123,18 @@ func TestEndToEndScanAndSlicedAPI(t *testing.T) {
 	if int(hot["total"].(float64)) != 1 {
 		t.Fatalf("expected 1 hard finding (loop-regexp-compile), got %v", hot)
 	}
+	subs := getJSON("/api/repos/" + stats1.RepoID + "/hotspots?tab=subsystems")
+	if int(subs["total"].(float64)) < 2 {
+		t.Fatalf("expected >=2 subsystems, got %v", subs)
+	}
+	evo := getJSON("/api/repos/" + stats1.RepoID + "/evo")
+	if evo["meta"] == nil {
+		t.Fatalf("expected evo meta, got %v", evo)
+	}
+	perf := getJSON("/api/repos/" + stats1.RepoID + "/perf")
+	if perf["records"] == nil {
+		t.Fatalf("expected perf records slice, got %v", perf)
+	}
 }
 
 func TestStaticAssetsNotShadowedBySPAFallback(t *testing.T) {

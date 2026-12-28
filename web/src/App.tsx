@@ -1,27 +1,95 @@
 import { useCallback, useEffect, useState } from "react";
 import { AddRepoModal } from "./components/AddRepoModal";
 import { AuthorLedger } from "./components/AuthorLedger";
-import { HeroBanner } from "./components/HeroBanner";
+import { EvoCabin } from "./components/EvoCabin";
+import { HeroBanner, type CabinKey } from "./components/HeroBanner";
 import { HotspotsPanel } from "./components/HotspotsPanel";
 import { KpiStrip } from "./components/KpiStrip";
+import { PerfCabin } from "./components/PerfCabin";
 import { RepoOverview } from "./components/RepoOverview";
 import { TopologyCard } from "./components/TopologyCard";
 import { TrendChart } from "./components/TrendChart";
 import { deleteRepo, fetchOuterTopology, fetchOverview, fetchRepos, triggerScan } from "./lib/api";
-import type { MetricKey } from "./lib/metrics";
+import type { NumericMetricKey } from "./lib/metrics";
 import type { OuterTopology, OverviewResponse, RepoRecord } from "./lib/types";
+
+function syncUrlParams(nextRepo: string | null, nextCabin: CabinKey) {
+  const url = new URL(window.location.href);
+  if (nextRepo) {
+    url.searchParams.set("repo", nextRepo);
+    if (nextCabin !== "struct") url.searchParams.set("cabin", nextCabin);
+    else url.searchParams.delete("cabin");
+  } else {
+    url.searchParams.delete("repo");
+    url.searchParams.delete("cabin");
+  }
+  window.history.replaceState(null, "", url.toString());
+}
+
+function StructCabin(props: {
+  repoId: string;
+  overview: OverviewResponse;
+  topology: OuterTopology | null;
+  axisMode: "commit" | "time";
+  activeMetric: NumericMetricKey;
+  compareMetric: NumericMetricKey | null;
+  authorFilter: string | null;
+  refreshKey: number;
+  onSelectMetric: (k: NumericMetricKey, shiftKey: boolean) => void;
+  onSetActiveMetric: (k: NumericMetricKey) => void;
+  onClearCompare: () => void;
+  onToggleAuthor: (aid: string) => void;
+}) {
+  return (
+    <>
+      <KpiStrip
+        commits={props.overview.commits}
+        activeMetric={props.activeMetric}
+        compareMetric={props.compareMetric}
+        onSelectMetric={props.onSelectMetric}
+      />
+
+      <TrendChart
+        commits={props.overview.commits}
+        authors={props.overview.authors}
+        axisMode={props.axisMode}
+        activeMetric={props.activeMetric}
+        compareMetric={props.compareMetric}
+        authorFilter={props.authorFilter}
+        onSelectMetric={props.onSetActiveMetric}
+        onClearCompare={props.onClearCompare}
+      />
+
+      <TopologyCard repoId={props.repoId} topology={props.topology} />
+
+      <div className="grid-2">
+        <HotspotsPanel
+          repoId={props.repoId}
+          availableLangs={props.overview.repo.langs || []}
+          refreshKey={props.refreshKey}
+        />
+        <AuthorLedger
+          authors={props.overview.authors}
+          activeAuthor={props.authorFilter}
+          onToggleAuthor={props.onToggleAuthor}
+        />
+      </div>
+    </>
+  );
+}
 
 export function App() {
   const [repos, setRepos] = useState<RepoRecord[]>([]);
   const [activeRepoId, setActiveRepoId] = useState<string | null>(null);
+  const [cabin, setCabin] = useState<CabinKey>("struct");
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [topology, setTopology] = useState<OuterTopology | null>(null);
   const [loadingRepo, setLoadingRepo] = useState(false);
 
   const [axisMode, setAxisMode] = useState<"commit" | "time">("commit");
   const [range, setRange] = useState<"60" | "180" | "all">("180");
-  const [activeMetric, setActiveMetric] = useState<MetricKey>("complexity");
-  const [compareMetric, setCompareMetric] = useState<MetricKey | null>(null);
+  const [activeMetric, setActiveMetric] = useState<NumericMetricKey>("complexity");
+  const [compareMetric, setCompareMetric] = useState<NumericMetricKey | null>(null);
   const [authorFilter, setAuthorFilter] = useState<string | null>(null);
 
   const [scanningId, setScanningId] = useState<string | null>(null);
@@ -44,9 +112,14 @@ export function App() {
 
   useEffect(() => {
     reloadRepos().then((list) => {
-      const hashRepo = new URLSearchParams(window.location.search).get("repo");
-      if (hashRepo && list.some((r) => r.id === hashRepo)) {
-        setActiveRepoId(hashRepo);
+      const params = new URLSearchParams(window.location.search);
+      const urlRepo = params.get("repo");
+      const urlCabin = params.get("cabin");
+      if (urlCabin === "perf" || urlCabin === "evo" || urlCabin === "struct") {
+        setCabin(urlCabin);
+      }
+      if (urlRepo && list.some((r) => r.id === urlRepo)) {
+        setActiveRepoId(urlRepo);
       } else if (list.length === 1) {
         setActiveRepoId(list[0].id);
       }
@@ -78,12 +151,15 @@ export function App() {
 
   const handleSelectRepo = (id: string | null) => {
     setActiveRepoId(id);
+    setCabin("struct");
     setAuthorFilter(null);
     setCompareMetric(null);
-    const url = new URL(window.location.href);
-    if (id) url.searchParams.set("repo", id);
-    else url.searchParams.delete("repo");
-    window.history.replaceState(null, "", url.toString());
+    syncUrlParams(id, "struct");
+  };
+
+  const handleCabinChange = (next: CabinKey) => {
+    setCabin(next);
+    syncUrlParams(activeRepoId, next);
   };
 
   const handleRescan = async (id: string) => {
@@ -104,7 +180,7 @@ export function App() {
     await reloadRepos();
   };
 
-  const handleSelectMetric = (k: MetricKey, shiftKey: boolean) => {
+  const handleSelectMetric = (k: NumericMetricKey, shiftKey: boolean) => {
     if (shiftKey && k !== activeMetric) {
       setCompareMetric((prev) => (prev === k ? null : k));
       return;
@@ -122,11 +198,13 @@ export function App() {
         repos={repos}
         activeRepo={activeRepo}
         latest={latest}
+        cabin={cabin}
         axisMode={axisMode}
         range={range}
         theme={theme}
         scanning={Boolean(activeRepo && scanningId === activeRepo.id)}
         onSelectRepo={handleSelectRepo}
+        onCabinChange={handleCabinChange}
         onAxisChange={setAxisMode}
         onRangeChange={setRange}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -144,43 +222,32 @@ export function App() {
             onDeleteRepo={handleDelete}
             onOpenAdd={() => setShowAdd(true)}
           />
+        ) : cabin === "evo" ? (
+          <EvoCabin repoId={activeRepoId} refreshKey={refreshKey} />
+        ) : cabin === "perf" ? (
+          <PerfCabin
+            repoId={activeRepoId}
+            repoPath={activeRepo?.path || "."}
+            axisMode={axisMode}
+            refreshKey={refreshKey}
+          />
         ) : loadingRepo && !overview ? (
           <div className="card empty-state">正在按需拉取窗口快照…</div>
         ) : overview ? (
-          <>
-            <KpiStrip
-              commits={overview.commits}
-              activeMetric={activeMetric}
-              compareMetric={compareMetric}
-              onSelectMetric={handleSelectMetric}
-            />
-
-            <TrendChart
-              commits={overview.commits}
-              authors={overview.authors}
-              axisMode={axisMode}
-              activeMetric={activeMetric}
-              compareMetric={compareMetric}
-              authorFilter={authorFilter}
-              onSelectMetric={(k) => setActiveMetric(k)}
-              onClearCompare={() => setCompareMetric(null)}
-            />
-
-            <TopologyCard repoId={activeRepoId} topology={topology} />
-
-            <div className="grid-2">
-              <HotspotsPanel
-                repoId={activeRepoId}
-                availableLangs={overview.repo.langs || []}
-                refreshKey={refreshKey}
-              />
-              <AuthorLedger
-                authors={overview.authors}
-                activeAuthor={authorFilter}
-                onToggleAuthor={(aid) => setAuthorFilter((prev) => (prev === aid ? null : aid))}
-              />
-            </div>
-          </>
+          <StructCabin
+            repoId={activeRepoId}
+            overview={overview}
+            topology={topology}
+            axisMode={axisMode}
+            activeMetric={activeMetric}
+            compareMetric={compareMetric}
+            authorFilter={authorFilter}
+            refreshKey={refreshKey}
+            onSelectMetric={handleSelectMetric}
+            onSetActiveMetric={(k) => setActiveMetric(k)}
+            onClearCompare={() => setCompareMetric(null)}
+            onToggleAuthor={(aid) => setAuthorFilter((prev) => (prev === aid ? null : aid))}
+          />
         ) : null}
       </main>
 

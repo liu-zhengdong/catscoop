@@ -43,6 +43,10 @@ func main() {
 		err = runHotspots(args)
 	case "scan":
 		err = runScan(args)
+	case "bench":
+		err = runBench(args)
+	case "ci":
+		err = runCI(args)
 	case "serve":
 		err = runServe(args)
 	case "version", "-v", "--version":
@@ -68,15 +72,42 @@ func printUsage() {
   catscoop ratchet  [dir] [--init] [--ratchet-file .catscoop.ratchet.json]
   catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java] [--json]
   catscoop scan     [dir...] [--limit 200] [--force] [--data ~/.catscoop/catscoop.db]
+  catscoop bench    record|import [dir] [--file bench-history.json] [--bench .] [--data ~/.catscoop/catscoop.db]
+  catscoop ci       sync [dir] [--limit 60] [--data ~/.catscoop/catscoop.db]
   catscoop serve    [dir...] [--addr 127.0.0.1:7390] [--limit 200] [--data ~/.catscoop/catscoop.db]
 `)
+}
+
+// parseFlexible allows flags both before and after positional arguments.
+func parseFlexible(fs *flag.FlagSet, args []string) error {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") {
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flags = append(flags, args[i])
+						}
+					}
+				}
+			}
+		} else {
+			pos = append(pos, a)
+		}
+	}
+	return fs.Parse(append(flags, pos...))
 }
 
 func runCheck(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
 	asJSON := fs.Bool("json", false, "output JSON")
-	_ = fs.Parse(args)
+	_ = parseFlexible(fs, args)
 	dir := "."
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
@@ -133,7 +164,7 @@ func runRatchet(args []string) error {
 	fs := flag.NewFlagSet("ratchet", flag.ExitOnError)
 	ratchetFile := fs.String("ratchet-file", engine.DefaultRatchetFile, "ratchet baseline JSON path")
 	initMode := fs.Bool("init", false, "initialize ratchet baseline")
-	_ = fs.Parse(args)
+	_ = parseFlexible(fs, args)
 	dir := "."
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
@@ -177,7 +208,7 @@ func runHotspots(args []string) error {
 	top := fs.Int("top", 15, "max items per section")
 	langFilter := fs.String("lang", "all", "filter language: all|go|ts|java")
 	asJSON := fs.Bool("json", false, "output JSON")
-	_ = fs.Parse(args)
+	_ = parseFlexible(fs, args)
 	dir := "."
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
@@ -276,7 +307,7 @@ func runScan(args []string) error {
 	force := fs.Bool("force", false, "force re-scan even if HEAD unchanged")
 	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
 	name := fs.String("name", "", "optional repo display name (single repo only)")
-	_ = fs.Parse(args)
+	_ = parseFlexible(fs, args)
 
 	dirs := fs.Args()
 	if len(dirs) == 0 {
@@ -311,12 +342,81 @@ func runScan(args []string) error {
 	return nil
 }
 
+func runBench(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("用法：catscoop bench record [dir] [--bench .] 或 catscoop bench import [dir] --file <bench.json>")
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("bench", flag.ExitOnError)
+	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
+	file := fs.String("file", "", "benchmark JSON file to import")
+	benchPat := fs.String("bench", ".", "Go benchmark regex")
+	benchTime := fs.String("benchtime", "300ms", "Go benchtime")
+	_ = parseFlexible(fs, args[1:])
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	switch sub {
+	case "record":
+		rec, err := engine.RecordGoBench(st, dir, *benchPat, *benchTime)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("[catscoop] 已记录 %s Go 基准（%d 项 @ %s）\n", rec.RepoID, len(rec.Go), rec.SHA)
+		return nil
+	case "import":
+		if *file == "" {
+			return fmt.Errorf("请指定 --file <bench-history.json>")
+		}
+		n, err := engine.ImportBenchFile(st, dir, *file)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("[catscoop] 已导入 %d 条性能基准记录\n", n)
+		return nil
+	default:
+		return fmt.Errorf("未知 bench 子命令：%s（支持 record / import）", sub)
+	}
+}
+
+func runCI(args []string) error {
+	if len(args) == 0 || args[0] != "sync" {
+		return fmt.Errorf("用法：catscoop ci sync [dir] [--limit 60] [--data ~/.catscoop/catscoop.db]")
+	}
+	fs := flag.NewFlagSet("ci", flag.ExitOnError)
+	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
+	limit := fs.Int("limit", 60, "max workflow runs to fetch")
+	_ = parseFlexible(fs, args[1:])
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	n, err := engine.SyncGitHubCI(st, dir, *limit)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("[catscoop] 已同步 %d 条 GitHub Actions CI 耗时记录\n", n)
+	return nil
+}
+
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:7390", "HTTP listen address")
 	limit := fs.Int("limit", 200, "max commits when scanning startup repos")
 	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
-	_ = fs.Parse(args)
+	_ = parseFlexible(fs, args)
 
 	st, err := store.Open(*dbPath)
 	if err != nil {

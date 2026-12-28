@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	DupWindowSize      = 12
-	DupMinWindowChars  = 220
-	DupMaxIdiomFiles   = 8
+	DupWindowSize     = 12
+	DupMinWindowChars = 220
+	DupMaxIdiomFiles  = 8
 )
 
 var (

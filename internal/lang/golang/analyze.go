@@ -69,6 +69,11 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 	lineOf := func(p token.Pos) int { return fset.PositionFor(p, false).Line }
 
 	if isTest {
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") && fn.Name.Name != "TestMain" {
+				ir.TestCases++
+			}
+		}
 		for _, st := range scanSerialTests(file, fset) {
 			ir.Findings = append(ir.Findings, lang.Finding{
 				Rule:     "go/serial-test",

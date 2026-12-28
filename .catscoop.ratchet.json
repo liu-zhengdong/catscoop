@@ -14,12 +14,12 @@
   },
   "files": {},
   "funcs": {
-    "internal/engine/scanner.go::ScanRepoHistory": 378,
+    "internal/engine/scanner.go::ScanRepoHistory": 234,
     "internal/graph/topology.go::BuildSnapshot": 309,
     "internal/lang/java/analyze.go::Analyze": 331,
     "internal/lang/java/analyze.go::func@154": 253,
     "internal/lang/tsreact/analyze.go::Analyze": 334,
     "web/src/components/TopologyCard.tsx::TopologyCard": 339,
-    "web/src/components/TrendChart.tsx::TrendChart": 423
+    "web/src/components/TrendChart.tsx::TrendChart": 240
   }
 }

@@ -48,6 +48,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/repos/{id}/topology", s.handleOuterTopology)
 	mux.HandleFunc("GET /api/repos/{id}/topology/inner", s.handleInnerTopology)
 	mux.HandleFunc("GET /api/repos/{id}/hotspots", s.handleHotspots)
+	mux.HandleFunc("GET /api/repos/{id}/evo", s.handleEvo)
+	mux.HandleFunc("GET /api/repos/{id}/perf", s.handlePerf)
+	mux.HandleFunc("POST /api/repos/{id}/bench", s.handlePostBench)
+	mux.HandleFunc("POST /api/repos/{id}/ci", s.handlePostCI)
 	mux.Handle("/", s.staticHandler())
 	return withJSONCORS(mux)
 }
@@ -249,6 +253,23 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if commits == nil {
 		commits = []store.CommitRow{}
 	}
+	// Overlay persisted CI measurements onto commits by SHA
+	ciMeasured := 0
+	if ciMap, err := s.store.ListCIRecords(id); err == nil && len(ciMap) > 0 {
+		for i := range commits {
+			rec, ok := ciMap[commits[i].SHA]
+			if !ok {
+				rec, ok = ciMap[commits[i].ShortSHA]
+			}
+			if ok {
+				dur := rec.DurationSec
+				commits[i].Metrics.CISec = &dur
+				commits[i].Metrics.CIConclusion = rec.Conclusion
+				commits[i].Metrics.CIRunID = rec.RunID
+				ciMeasured++
+			}
+		}
+	}
 	snap, err := s.store.GetSnapshot(id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -264,11 +285,14 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			summary = snap.Summary
 		}
 	}
+	benchRecs, _ := s.store.ListBenchRecords(id)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"repo":    repo,
-		"summary": summary,
-		"authors": authors,
-		"commits": commits,
+		"repo":       repo,
+		"summary":    summary,
+		"authors":    authors,
+		"commits":    commits,
+		"ciMeasured": ciMeasured,
+		"benchCount": len(benchRecs),
 	})
 }
 
@@ -392,6 +416,21 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 		}
 		page := slicePage(filtered, offset, limit)
 		writeJSON(w, http.StatusOK, map[string]any{"tab": tab, "total": len(filtered), "items": page})
+	case "subsystems":
+		var all []engine.SubsystemGrowth
+		_ = json.Unmarshal(snap.Subsystems, &all)
+		filtered := make([]engine.SubsystemGrowth, 0, len(all))
+		for _, sub := range all {
+			if !matchLang(sub.Lang) {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(sub.Module), q) {
+				continue
+			}
+			filtered = append(filtered, sub)
+		}
+		page := slicePage(filtered, offset, limit)
+		writeJSON(w, http.StatusOK, map[string]any{"tab": tab, "total": len(filtered), "items": page})
 	case "duplicates":
 		var all []graph.DupPair
 		_ = json.Unmarshal(snap.Duplicates, &all)
@@ -410,6 +449,83 @@ func (s *Server) handleHotspots(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, http.StatusBadRequest, "unknown tab: "+tab)
 	}
+}
+
+func (s *Server) handleEvo(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	snap, err := s.store.GetSnapshot(id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if snap == nil || len(snap.Evo) == 0 {
+		writeErr(w, http.StatusNotFound, "evo snapshot not found")
+		return
+	}
+	var evo engine.EvoReport
+	if err := json.Unmarshal(snap.Evo, &evo); err != nil {
+		writeRawJSON(w, http.StatusOK, snap.Evo)
+		return
+	}
+	if benches, err := s.store.ListBenchRecords(id); err == nil {
+		evo.Meta.BenchCount = len(benches)
+	}
+	if ciMap, err := s.store.ListCIRecords(id); err == nil {
+		evo.Meta.CICount = len(ciMap) / 2
+	}
+	writeJSON(w, http.StatusOK, evo)
+}
+
+func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	recs, err := s.store.ListBenchRecords(id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, engine.BuildPerfReport(recs))
+}
+
+func (s *Server) handlePostBench(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	repo, err := s.store.GetRepo(id)
+	if err != nil || repo == nil {
+		writeErr(w, http.StatusNotFound, "repo not found")
+		return
+	}
+	var body struct {
+		Records []store.BenchRecord `json:"records"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Records) == 0 {
+		writeErr(w, http.StatusBadRequest, "expected JSON {\"records\": [...]}")
+		return
+	}
+	if err := s.store.UpsertBenchRecords(id, body.Records); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"imported": len(body.Records)})
+}
+
+func (s *Server) handlePostCI(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	repo, err := s.store.GetRepo(id)
+	if err != nil || repo == nil {
+		writeErr(w, http.StatusNotFound, "repo not found")
+		return
+	}
+	var body struct {
+		Records []store.CIRecord `json:"records"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Records) == 0 {
+		writeErr(w, http.StatusBadRequest, "expected JSON {\"records\": [...]}")
+		return
+	}
+	if err := s.store.UpsertCIRecords(id, body.Records); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"imported": len(body.Records)})
 }
 
 func slicePage[T any](items []T, offset, limit int) []T {

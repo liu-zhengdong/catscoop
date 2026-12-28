@@ -1,18 +1,51 @@
 import type { CommitMetrics } from "./types";
 
-export type MetricKey = keyof CommitMetrics;
+export type NumericMetricKey =
+  | "complexity"
+  | "surface"
+  | "routes"
+  | "tables"
+  | "branches"
+  | "depEdges"
+  | "bizLoc"
+  | "testLoc"
+  | "totalLoc"
+  | "testCases"
+  | "testRatio"
+  | "wFileLoc"
+  | "bigFiles"
+  | "longFuncs"
+  | "couplingEdges"
+  | "cycleNodes"
+  | "cycleRate"
+  | "hardFindings"
+  | "warnFindings"
+  | "debtMarkers"
+  | "dupLines"
+  | "dupRate"
+  | "bootKB"
+  | "cogTokK"
+  | "mass20"
+  | "churnRate"
+  | "reworkRate"
+  | "adrChanges20"
+  | "ciSec";
 
 export interface MetricDef {
-  key: MetricKey;
+  key: NumericMetricKey;
   name: string;
   short: string;
   desc: string;
   color: string;
-  lowerIsBetter: boolean;
+  higherIsWorse?: boolean;
+  higherIsGood?: boolean;
+  allowNegative?: boolean;
+  sparse?: boolean;
   threshold?: number;
   thresholdLabel?: string;
   fmt: (v: number | undefined | null) => string;
-  sub: (m: CommitMetrics) => string;
+  fmtDelta: (d: number) => string;
+  sub: (m: CommitMetrics, measuredCount?: number) => string;
 }
 
 export function fmtInt(v: number | undefined | null): string {
@@ -32,6 +65,16 @@ export function fmtSignedK(v: number | undefined | null): string {
   if (v == null || Number.isNaN(v)) return "—";
   const s = v > 0 ? "+" : "";
   return `${s}${fmtK(v)}`;
+}
+
+export function fmtSec(s: number | undefined | null): string {
+  if (s == null || Number.isNaN(s)) return "—";
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    const rem = Math.round(s % 60);
+    return rem > 0 ? `${m}m${String(rem).padStart(2, "0")}s` : `${m}m`;
+  }
+  return `${Math.round(s)}s`;
 }
 
 export function fmtDate(ts: number, withTime = false): string {
@@ -73,133 +116,231 @@ export function langColor(l: string): string {
   }
 }
 
+const sign = (d: number) => (d > 0 ? "+" : "");
+
 export const KPI_METRICS: MetricDef[] = [
   {
     key: "complexity",
     name: "系统复杂度",
-    short: "复杂度",
-    desc: "表面积、分支、细依赖与加权文件长的归一化复合指数（基线 1.00x）",
-    color: "var(--blue)",
-    lowerIsBetter: true,
+    short: "综合指数",
+    desc: "公共表面积 + 全仓分支 + 细粒度依赖边 + 加权文件长的归一化复合指数（基线 1.00x）",
+    color: "var(--purple)",
+    higherIsWorse: true,
     threshold: 1.5,
-    thresholdLabel: "1.50x",
+    thresholdLabel: "1.50x 过载线",
     fmt: (v) => (v == null ? "—" : `${v.toFixed(3)}x`),
-    sub: (m) => `表面积 ${fmtInt(m.surface)} · 加权 ${fmtInt(m.wFileLoc)} 行`,
+    fmtDelta: (d) => `${sign(d)}${d.toFixed(3)}x`,
+    sub: (m) => `表面积 ${fmtInt(m.surface)} · 分支 ${fmtK(m.branches)} · 细依赖 ${fmtInt(m.depEdges)}`,
   },
   {
-    key: "hardFindings",
-    name: "AST 红线发现",
-    short: "AST 红线",
-    desc: "Go / TS·React / Java 语言级 AST 专项红线（N+1、泄漏、越层、事务陷阱）",
-    color: "var(--danger)",
-    lowerIsBetter: true,
-    threshold: 10,
-    thresholdLabel: "0",
+    key: "totalLoc",
+    name: "代码总量",
+    short: "代码总量",
+    desc: "全语言业务源码与测试源码总行数（含重复率与巨石文件统计）",
+    color: "var(--blue)",
+    fmt: fmtK,
+    fmtDelta: fmtSignedK,
+    sub: (m) => `业务 ${fmtK(m.bizLoc)} · 测试 ${m.testRatio.toFixed(0)}% · 重复 ${m.dupRate.toFixed(1)}%`,
+  },
+  {
+    key: "testCases",
+    name: "测试防线 · AST",
+    short: "测试总数",
+    desc: "Go Test* / TS it·test / Java @Test 静态声明数与 AST 硬红线发现数",
+    color: "var(--green)",
+    higherIsGood: true,
     fmt: fmtInt,
-    sub: (m) => `警告 ${fmtInt(m.warnFindings)} · 债务标记 ${fmtInt(m.debtMarkers)}`,
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)}`,
+    sub: (m) => `AST 红线 ${m.hardFindings} · 警告 ${m.warnFindings} · 跳过 ${m.testSkips}`,
   },
   {
-    key: "couplingEdges",
-    name: "净跨模块耦合",
-    short: "净耦合",
-    desc: "剔除总装入口与健康底座依赖后的横向/反向模块耦合边数",
+    key: "ciSec",
+    name: "CI 测试耗时",
+    short: "CI 耗时",
+    desc: "GitHub Actions 实测 CI 总耗时（可通过 catscoop ci sync 增量同步）",
     color: "var(--amber)",
-    lowerIsBetter: true,
-    threshold: 30,
-    thresholdLabel: "30 边",
-    fmt: fmtInt,
-    sub: (m) => `成环节点 ${fmtInt(m.cycleNodes)} (${m.cycleRate.toFixed(1)}%)`,
+    higherIsWorse: true,
+    sparse: true,
+    threshold: 240,
+    thresholdLabel: "4m 警戒线",
+    fmt: fmtSec,
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)}s`,
+    sub: (_m, cnt) => (cnt && cnt > 0 ? `窗口内实测 ${cnt} 次` : "运行 catscoop ci sync 同步"),
+  },
+  {
+    key: "mass20",
+    name: "扩容质量 · 20提交",
+    short: "20提交扩容",
+    desc: "守恒量：近 20 次提交非测试源码净增行数（切文件与换语言均无法洗白）",
+    color: "var(--danger)",
+    higherIsWorse: true,
+    allowNegative: true,
+    threshold: 12000,
+    thresholdLabel: "12k 爆发线",
+    fmt: fmtSignedK,
+    fmtDelta: fmtSignedK,
+    sub: (m) => `路由 ${m.routes} · 表 ${m.tables} · 改红线 ${m.adrChanges20}`,
   },
   {
     key: "churnRate",
-    name: "短期返工率",
-    short: "返工率",
-    desc: "近 20 次提交中，在 15 次提交内被迅速删改的业务代码占比",
-    color: "var(--purple)",
-    lowerIsBetter: true,
-    threshold: 15,
-    thresholdLabel: "15%",
+    name: "物理短期覆写率",
+    short: "物理覆写率",
+    desc: "守恒量：近 20 次提交对 15 次提交内刚改过文件的删改行 ÷ 同期新增行（Squash 洗不掉）",
+    color: "#84684c",
+    higherIsWorse: true,
+    threshold: 25,
+    thresholdLabel: "25% 返工线",
     fmt: (v) => (v == null ? "—" : `${v.toFixed(1)}%`),
-    sub: (m) => `20 提交净增 ${fmtSignedK(m.mass20)} 行`,
-  },
-  {
-    key: "dupRate",
-    name: "跨文件重复率",
-    short: "重复率",
-    desc: "跨文件 12 行归一化代码窗口的重复占比（排除常见惯用语）",
-    color: "var(--green)",
-    lowerIsBetter: true,
-    threshold: 5,
-    thresholdLabel: "5%",
-    fmt: (v) => (v == null ? "—" : `${v.toFixed(1)}%`),
-    sub: (m) => `重复 ${fmtInt(m.dupLines)} 归一化行`,
-  },
-  {
-    key: "bizLoc",
-    name: "业务代码规模",
-    short: "业务规模",
-    desc: "非测试业务源码总行数、巨石文件与超长函数数",
-    color: "var(--ink-strong)",
-    lowerIsBetter: true,
-    fmt: fmtK,
-    sub: (m) => `测试 ${fmtK(m.testLoc)} · 巨石 ${m.bigFiles} · 长函 ${m.longFuncs}`,
+    fmtDelta: (d) => `${sign(d)}${d.toFixed(1)}%`,
+    sub: (m) => `标题返修 ${m.reworkRate.toFixed(0)}% · 债务 ${m.debtMarkers}`,
   },
 ];
 
-export const FACTOR_METRICS: MetricDef[] = [
+export const COMPLEXITY_FACTORS: MetricDef[] = [
   KPI_METRICS[0],
   {
-    key: "surface",
-    name: "系统表面积",
-    short: "表面积",
-    desc: "暴露的 HTTP 路由与数据表/实体总数",
-    color: "var(--blue)",
-    lowerIsBetter: true,
-    fmt: fmtInt,
-    sub: (m) => `路由 ${m.routes} · 表/实体 ${m.tables}`,
-  },
-  {
     key: "branches",
-    name: "逻辑分支数",
-    short: "逻辑分支",
-    desc: "业务源码全部条件与循环分支总数",
-    color: "var(--amber)",
-    lowerIsBetter: true,
+    name: "全仓业务控制流分支",
+    short: "全仓分支",
+    desc: "Go / TS·React / Java 业务代码的条件与循环决策点总数（拆函数守恒）",
+    color: "#bd3b1a",
+    higherIsWorse: true,
     fmt: fmtK,
+    fmtDelta: fmtSignedK,
     sub: (m) => `${fmtInt(m.branches)} 个分支节点`,
   },
   {
     key: "depEdges",
     name: "细粒度依赖边",
-    short: "细依赖边",
-    desc: "跨文件/跨包内部 import 引用边数",
-    color: "var(--green)",
-    lowerIsBetter: true,
+    short: "细粒度依赖",
+    desc: "跨文件/跨包内部 import 引用边数（乱拆文件反而上升）",
+    color: "var(--blue)",
+    higherIsWorse: true,
     fmt: fmtInt,
-    sub: (m) => `${fmtInt(m.depEdges)} 条内部引用`,
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)}`,
+    sub: (m) => `净耦合 ${m.couplingEdges} 边`,
+  },
+  {
+    key: "surface",
+    name: "公共表面积",
+    short: "公共表面积",
+    desc: "暴露 HTTP 路由 + 数据表/实体总数（无法通过拆文件隐藏）",
+    color: "var(--purple)",
+    higherIsWorse: true,
+    fmt: fmtInt,
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)}`,
+    sub: (m) => `路由 ${m.routes} · 表/实体 ${m.tables}`,
   },
   {
     key: "cycleRate",
-    name: "模块成环率",
-    short: "成环率",
-    desc: "卷入强连通循环依赖的模块占比",
-    color: "var(--danger)",
-    lowerIsBetter: true,
+    name: "外层模块成环率",
+    short: "模块成环率",
+    desc: "外层模块卷入 Tarjan 强连通循环依赖的比例（硬红线 0%）",
+    color: "var(--green)",
+    higherIsWorse: true,
+    threshold: 10,
+    thresholdLabel: "硬红线 0%",
     fmt: (v) => (v == null ? "—" : `${v.toFixed(1)}%`),
-    sub: (m) => `${m.cycleNodes} 个环模块`,
+    fmtDelta: (d) => `${sign(d)}${d.toFixed(1)}%`,
+    sub: (m) => `${m.cycleNodes} 个成环模块`,
   },
   {
-    key: "mass20",
-    name: "20 提交净增",
-    short: "20提交净增",
-    desc: "滚动 20 次提交的非测试业务源码净增行数",
-    color: "var(--purple)",
-    lowerIsBetter: true,
-    fmt: fmtSignedK,
-    sub: (m) => `返工率 ${m.churnRate.toFixed(1)}%`,
+    key: "bootKB",
+    name: "开机规则文档体积",
+    short: "开机规则税",
+    desc: "AGENTS.md / CLAUDE.md / DESIGN.md / CONTRIBUTING.md 等热启动规则体积",
+    color: "var(--amber)",
+    higherIsWorse: true,
+    threshold: 24,
+    thresholdLabel: "24 KB 红线",
+    fmt: (v) => (v == null ? "—" : `${v.toFixed(1)} KB`),
+    fmtDelta: (d) => `${sign(d)}${d.toFixed(1)} KB`,
+    sub: (m) => `单次估算负荷 ~${m.cogTokK.toFixed(1)}k tok`,
+  },
+  {
+    key: "cogTokK",
+    name: "单次作业认知负荷",
+    short: "单次认知负荷",
+    desc: "开机规则 + 近 20 提交触碰源码整文件字节中位数换算（k tokens/次）",
+    color: "var(--green)",
+    higherIsWorse: true,
+    threshold: 40,
+    thresholdLabel: "40k 参考线",
+    fmt: (v) => (v == null ? "—" : `${v.toFixed(1)}k`),
+    fmtDelta: (d) => `${sign(d)}${d.toFixed(1)}k`,
+    sub: (m) => `本次工作集 ${m.wsKB.toFixed(1)} KB`,
+  },
+  {
+    key: "wFileLoc",
+    name: "加权平均文件长",
+    short: "加权文件长",
+    desc: "ΣL²/ΣL：随机踩进某行代码时所在文件的期望行数（基线 600 行）",
+    color: "#84684c",
+    higherIsWorse: true,
+    threshold: 600,
+    thresholdLabel: "600 行基线",
+    fmt: (v) => (v == null ? "—" : `${Math.round(v)} 行`),
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)} 行`,
+    sub: (m) => `巨石 ${m.bigFiles} · 长函 ${m.longFuncs}`,
+  },
+  {
+    key: "dupRate",
+    name: "跨文件相似重复率",
+    short: "相似重复",
+    desc: "12 行归一化滑窗跨文件重复占比（剥离注释/字面量）",
+    color: "var(--danger)",
+    higherIsWorse: true,
+    threshold: 5,
+    thresholdLabel: "5% 警戒线",
+    fmt: (v) => (v == null ? "—" : `${v.toFixed(1)}%`),
+    fmtDelta: (d) => `${sign(d)}${d.toFixed(1)}%`,
+    sub: (m) => `重复 ${fmtInt(m.dupLines)} 归一化行`,
   },
 ];
 
+export const CONSERVED_FACTORS: MetricDef[] = [
+  KPI_METRICS[4],
+  KPI_METRICS[5],
+  {
+    key: "hardFindings",
+    name: "AST 严重红线发现",
+    short: "AST 红线",
+    desc: "Go / TS·React / Java 语言级高危 AST 反模式总数",
+    color: "var(--danger)",
+    higherIsWorse: true,
+    fmt: fmtInt,
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)}`,
+    sub: (m) => `警告 ${m.warnFindings}`,
+  },
+  {
+    key: "routes",
+    name: "HTTP API 路由总数",
+    short: "HTTP 路由",
+    desc: "静态 AST 提取的 HTTP 路由表面积",
+    color: "var(--blue)",
+    higherIsWorse: true,
+    fmt: (v) => (v == null ? "—" : `${Math.round(v)} 条`),
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)} 条`,
+    sub: (m) => `表/实体 ${m.tables}`,
+  },
+  {
+    key: "adrChanges20",
+    name: "近 20 提交规则/ADR 变动",
+    short: "规则/ADR变动",
+    desc: "近 20 次提交改动 AGENTS.md / CLAUDE.md / docs/ADR.md 的次数",
+    color: "var(--amber)",
+    higherIsWorse: true,
+    threshold: 3,
+    thresholdLabel: "3 次留意线",
+    fmt: (v) => (v == null ? "—" : `${Math.round(v)} 次`),
+    fmtDelta: (d) => `${sign(d)}${Math.round(d)} 次`,
+    sub: () => "防规则与安全边界悄悄放宽",
+  },
+];
+
+export const COMPLEXITY_FACTOR_KEYS = new Set<NumericMetricKey>(COMPLEXITY_FACTORS.map((f) => f.key));
+export const CONSERVED_FACTOR_KEYS = new Set<NumericMetricKey>(CONSERVED_FACTORS.map((f) => f.key));
+
 export const ALL_METRIC_MAP: Record<string, MetricDef> = Object.fromEntries(
-  [...KPI_METRICS, ...FACTOR_METRICS].map((m) => [m.key, m]),
+  [...KPI_METRICS, ...COMPLEXITY_FACTORS, ...CONSERVED_FACTORS].map((m) => [m.key, m]),
 );

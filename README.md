@@ -76,7 +76,20 @@ make build
 curl -X POST http://127.0.0.1:7390/api/repos/<repo_id>/webhook
 ```
 
-### 2. 作为零服务端 CI / 本地棘轮门禁
+### 2. 采集性能基准与 CI 实测耗时（点亮「性能基准」与 CI 曲线）
+
+```sh
+# 跑一次 Go Benchmark 并记录到当前 HEAD
+./bin/catscoop bench record /path/to/repo
+
+# 或导入已有基准历史 JSON（兼容 Go/Web 混合指标）
+./bin/catscoop bench import /path/to/repo --file bench-history.json
+
+# 通过 gh CLI 自动同步 GitHub Actions CI 耗时
+./bin/catscoop ci sync /path/to/repo
+```
+
+### 3. 作为零服务端 CI / 本地棘轮门禁
 
 ```sh
 # 首次接入：锁定当前历史水位（写入 .catscoop.ratchet.json）

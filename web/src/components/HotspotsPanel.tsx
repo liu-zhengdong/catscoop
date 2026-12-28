@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import { fetchHotspots } from "../lib/api";
-import { langColor, langDisplay } from "../lib/metrics";
-import type { DupPairItem, FindingItem, HotspotItem, MonolithItem } from "../lib/types";
+import { langColor, langDisplay, fmtSignedK } from "../lib/metrics";
+import type { DupPairItem, FindingItem, HotspotItem, MonolithItem, SubsystemGrowthItem } from "../lib/types";
 
 interface HotspotsPanelProps {
   repoId: string;
@@ -10,7 +10,72 @@ interface HotspotsPanelProps {
   refreshKey: number;
 }
 
-type TabKey = "findings" | "hotspots" | "monoliths" | "duplicates";
+type TabKey = "findings" | "hotspots" | "subsystems" | "monoliths" | "duplicates";
+
+function renderHotspotRows(tab: TabKey, items: unknown[]) {
+  const sevBadge = (s: FindingItem["severity"]) =>
+    s === "hard" ? <span className="badge badge-red">严重</span> : s === "warn" ? <span className="badge badge-amber">警告</span> : <span className="badge badge-neutral">提示</span>;
+
+  if (tab === "findings") {
+    return (items as FindingItem[]).map((f, i) => (
+      <div key={`${f.file}:${f.line}:${f.rule}:${i}`} className="clean-row">
+        {sevBadge(f.severity)}
+        <span className="badge mono" style={{ background: "var(--seg-bg)", color: langColor(f.lang) }}>{f.rule}</span>
+        <div className="row-main">
+          <div className="row-title mono" title={`${f.file}:${f.line}`}>{f.file}:{f.line}</div>
+          <div className="row-sub">{f.detail}</div>
+        </div>
+      </div>
+    ));
+  }
+  if (tab === "hotspots") {
+    return (items as HotspotItem[]).map((h, i) => (
+      <div key={`${h.path}:${h.line}:${i}`} className="clean-row">
+        <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(h.lang) }}>{langDisplay(h.lang)}</span>
+        <div className="row-main">
+          <div className="row-title mono" title={`${h.path}:${h.line}`}>{h.path}:{h.line}</div>
+          <div className="row-sub mono">{h.symbol}</div>
+        </div>
+        <span className="badge badge-amber mono">{h.metric}</span>
+      </div>
+    ));
+  }
+  if (tab === "subsystems") {
+    return (items as SubsystemGrowthItem[]).map((s) => (
+      <div key={s.module} className="clean-row">
+        <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(s.lang) }}>{langDisplay(s.lang)}</span>
+        <div className="row-main">
+          <div className="row-title mono" title={s.module}>{s.module}</div>
+          <div className="row-sub mono">{s.files} 文件 · 当前 {s.loc.toLocaleString("en-US")} 行</div>
+        </div>
+        <span className={`badge ${s.deltaLoc > 400 ? "badge-amber" : s.deltaLoc < 0 ? "badge-green" : "badge-blue"} mono`}>
+          {fmtSignedK(s.deltaLoc)} ({s.deltaPct > 0 ? `+${s.deltaPct}%` : `${s.deltaPct}%`})
+        </span>
+      </div>
+    ));
+  }
+  if (tab === "monoliths") {
+    return (items as MonolithItem[]).map((m) => (
+      <div key={m.path} className="clean-row">
+        <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(m.lang) }}>{langDisplay(m.lang)}</span>
+        <div className="row-main">
+          <div className="row-title mono" title={m.path}>{m.path}</div>
+          <div className="row-sub mono">{m.module}</div>
+        </div>
+        <span className={`badge ${m.loc >= 1000 ? "badge-red" : m.loc >= 800 ? "badge-amber" : "badge-neutral"} mono`}>{m.loc} 行</span>
+      </div>
+    ));
+  }
+  return (items as DupPairItem[]).map((d, i) => (
+    <div key={`${d.fileA}-${d.fileB}-${i}`} className="clean-row">
+      <span className="badge badge-purple mono">{d.dupLines} 行</span>
+      <div className="row-main">
+        <div className="row-title mono" title={`${d.fileA} ↔ ${d.fileB}`}>{d.fileA}:{d.sampleLineA} ↔ {d.fileB}:{d.sampleLineB}</div>
+        <div className="row-sub mono">相似度 {d.similarity}% · {langDisplay(d.lang)}</div>
+      </div>
+    </div>
+  ));
+}
 
 export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPanelProps) {
   const [tab, setTab] = useState<TabKey>("findings");
@@ -52,12 +117,6 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPa
     };
   }, [repoId, tab, lang, severity, query, refreshKey]);
 
-  const sevBadge = (s: FindingItem["severity"]) => {
-    if (s === "hard") return <span className="badge badge-red">严重</span>;
-    if (s === "warn") return <span className="badge badge-amber">警告</span>;
-    return <span className="badge badge-neutral">提示</span>;
-  };
-
   return (
     <div className="card card-pad">
       <div className="section-head">
@@ -66,6 +125,7 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPa
             [
               ["findings", "AST 红线"],
               ["hotspots", "复杂度病灶"],
+              ["subsystems", "子系统增速"],
               ["monoliths", "巨石文件"],
               ["duplicates", "相似重复"],
             ] as const
@@ -141,67 +201,8 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey }: HotspotsPa
       <div className="clean-list" style={{ maxHeight: 420, overflowY: "auto" }}>
         {items.length === 0 ? (
           <div className="empty-state">{loading ? "正在查询…" : "当前筛选条件下无命中的问题项"}</div>
-        ) : tab === "findings" ? (
-          (items as FindingItem[]).map((f, i) => (
-            <div key={`${f.file}:${f.line}:${f.rule}:${i}`} className="clean-row">
-              {sevBadge(f.severity)}
-              <span className="badge mono" style={{ background: "var(--seg-bg)", color: langColor(f.lang) }}>
-                {f.rule}
-              </span>
-              <div className="row-main">
-                <div className="row-title mono" title={`${f.file}:${f.line}`}>
-                  {f.file}:{f.line}
-                </div>
-                <div className="row-sub">{f.detail}</div>
-              </div>
-            </div>
-          ))
-        ) : tab === "hotspots" ? (
-          (items as HotspotItem[]).map((h, i) => (
-            <div key={`${h.path}:${h.line}:${i}`} className="clean-row">
-              <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(h.lang) }}>
-                {langDisplay(h.lang)}
-              </span>
-              <div className="row-main">
-                <div className="row-title mono" title={`${h.path}:${h.line}`}>
-                  {h.path}:{h.line}
-                </div>
-                <div className="row-sub mono">{h.symbol}</div>
-              </div>
-              <span className="badge badge-amber mono">{h.metric}</span>
-            </div>
-          ))
-        ) : tab === "monoliths" ? (
-          (items as MonolithItem[]).map((m) => (
-            <div key={m.path} className="clean-row">
-              <span className="badge" style={{ background: "var(--seg-bg)", color: langColor(m.lang) }}>
-                {langDisplay(m.lang)}
-              </span>
-              <div className="row-main">
-                <div className="row-title mono" title={m.path}>
-                  {m.path}
-                </div>
-                <div className="row-sub mono">{m.module}</div>
-              </div>
-              <span className={`badge ${m.loc >= 1000 ? "badge-red" : m.loc >= 800 ? "badge-amber" : "badge-neutral"} mono`}>
-                {m.loc} 行
-              </span>
-            </div>
-          ))
         ) : (
-          (items as DupPairItem[]).map((d, i) => (
-            <div key={`${d.fileA}-${d.fileB}-${i}`} className="clean-row">
-              <span className="badge badge-purple mono">{d.dupLines} 行</span>
-              <div className="row-main">
-                <div className="row-title mono" title={`${d.fileA} ↔ ${d.fileB}`}>
-                  {d.fileA}:{d.sampleLineA} ↔ {d.fileB}:{d.sampleLineB}
-                </div>
-                <div className="row-sub mono">
-                  相似度 {d.similarity}% · {langDisplay(d.lang)}
-                </div>
-              </div>
-            </div>
-          ))
+          renderHotspotRows(tab, items)
         )}
       </div>
     </div>

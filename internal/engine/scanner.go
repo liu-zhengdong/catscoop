@@ -58,23 +58,49 @@ type AuthorSummary struct {
 }
 
 type WorkspaceScan struct {
-	RootDir        string
-	Files          map[string]*lang.FileIR
-	Metrics        graph.SnapshotMetrics
-	OuterTopology  graph.OuterTopology
-	InnerTopology  map[string]graph.InnerTopology
-	Hotspots       []HotspotItem
-	Monoliths      []MonolithItem
-	Findings       []lang.Finding
-	Duplicates     []graph.DupPair
-	DetectedLangs  []string
-	ElapsedMs      float64
+	RootDir       string
+	Files         map[string]*lang.FileIR
+	Metrics       graph.SnapshotMetrics
+	OuterTopology graph.OuterTopology
+	InnerTopology map[string]graph.InnerTopology
+	Hotspots      []HotspotItem
+	Monoliths     []MonolithItem
+	Findings      []lang.Finding
+	Duplicates    []graph.DupPair
+	DetectedLangs []string
+	ElapsedMs     float64
 }
 
 var (
-	fixSubjectRe = regexp.MustCompile(`(?i)^(?:fix|hotfix|bugfix)(?:\(|:|\s)`)
+	fixSubjectRe  = regexp.MustCompile(`(?i)^(?:fix|hotfix|bugfix)(?:\(|:|\s)`)
+	innerFixRe    = regexp.MustCompile(`(?im)^\s*\*\s*(?:fix|hotfix|bugfix)(?:\(|:|\s)`)
 	authorPalette = []string{"#2383e2", "#0f7b6c", "#c47f17", "#84259c", "#d94343", "#2b6cb0", "#2f855a", "#b7791f"}
+	bootDocFiles  = map[string]bool{
+		"AGENTS.md":       true,
+		"CLAUDE.md":       true,
+		"DESIGN.md":       true,
+		"CONTRIBUTING.md": true,
+		".cursorrules":    true,
+	}
+	adrRuleDocs = map[string]bool{
+		"AGENTS.md":   true,
+		"CLAUDE.md":   true,
+		"docs/ADR.md": true,
+	}
 )
+
+func medianFloat(vals []float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	cp := append([]float64(nil), vals...)
+	sort.Float64s(cp)
+	m := len(cp) / 2
+	if len(cp)%2 == 1 {
+		return cp[m]
+	}
+	return (cp[m-1] + cp[m]) / 2
+}
 
 func RepoIDForPath(absPath string) string {
 	clean := filepath.Clean(absPath)
@@ -436,17 +462,36 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		return nil, err
 	}
 
-	// 2. Gather ALL (blobSHA, relPath) keys across the entire commit window
+	// 2. Gather ALL (blobSHA, relPath) keys + boot/rule doc SHAs across the commit window
 	neededMap := map[store.BlobCacheKey]struct{}{}
+	docSHAs := map[string]bool{}
 	for _, te := range baseTree {
 		if registry.DetectLanguage(te.Path) != "" {
 			neededMap[store.BlobCacheKey{BlobSHA: te.BlobSHA, RelPath: te.Path}] = struct{}{}
+		} else if bootDocFiles[te.Path] {
+			docSHAs[te.BlobSHA] = true
 		}
 	}
 	for _, ev := range events[1:] {
 		for _, ch := range ev.RawChanges {
-			if ch.NewPath != "" && ch.NewSHA != "" && registry.DetectLanguage(ch.NewPath) != "" {
-				neededMap[store.BlobCacheKey{BlobSHA: ch.NewSHA, RelPath: ch.NewPath}] = struct{}{}
+			if ch.NewPath != "" && ch.NewSHA != "" {
+				if registry.DetectLanguage(ch.NewPath) != "" {
+					neededMap[store.BlobCacheKey{BlobSHA: ch.NewSHA, RelPath: ch.NewPath}] = struct{}{}
+				} else if bootDocFiles[ch.NewPath] {
+					docSHAs[ch.NewSHA] = true
+				}
+			}
+		}
+	}
+	docSizes := map[string]int{}
+	if len(docSHAs) > 0 {
+		shas := make([]string, 0, len(docSHAs))
+		for s := range docSHAs {
+			shas = append(shas, s)
+		}
+		if blobs, err := batchReadBlobs(absPath, shas); err == nil {
+			for s, b := range blobs {
+				docSizes[s] = len(b)
 			}
 		}
 	}
@@ -519,201 +564,36 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		}
 	}
 
-	// 5. Replay commit stream in memory with rolling conserved window (mass20, 15-commit churnRate)
-	curFiles := make(map[string]*lang.FileIR, len(baseTree))
-	dup := graph.NewDuplicationTracker()
-	for _, te := range baseTree {
-		if ir, ok := cached[store.BlobCacheKey{BlobSHA: te.BlobSHA, RelPath: te.Path}]; ok {
-			curFiles[te.Path] = ir
-			if !ir.IsTest && ir.Dup != nil {
-				dup.UpdateFile(ir.Path, ir.Lang, ir.Dup)
-			}
-		}
-	}
-
-	type churnPoint struct{ bizAdd, bizNet, shortDel int }
-	var win []churnPoint
-	lastTouch := map[string]int{}
-	authorMap := map[string]*AuthorSummary{}
-
-	commitRows := make([]store.CommitRow, 0, len(events))
-	var baseLine complexityBaseline
-	var headOuter graph.OuterTopology
-	var headInners map[string]graph.InnerTopology
-	var headMetrics graph.SnapshotMetrics
-
-	for idx, ev := range events {
-		if idx > 0 {
-			for _, ch := range ev.RawChanges {
-				if ch.OldPath != "" && ch.OldPath != ch.NewPath {
-					delete(curFiles, ch.OldPath)
-					dup.UpdateFile(ch.OldPath, "", nil)
-				}
-				if ch.Status == "D" || ch.NewPath == "" {
-					delete(curFiles, ch.OldPath)
-					dup.UpdateFile(ch.OldPath, "", nil)
-					continue
-				}
-				if ir, ok := cached[store.BlobCacheKey{BlobSHA: ch.NewSHA, RelPath: ch.NewPath}]; ok {
-					curFiles[ch.NewPath] = ir
-					if !ir.IsTest && ir.Dup != nil {
-						dup.UpdateFile(ir.Path, ir.Lang, ir.Dup)
-					} else {
-						dup.UpdateFile(ir.Path, "", nil)
-					}
-				}
-			}
-		}
-
-		// Churn / conserved window accounting
-		addTot, delTot, bizAdd, bizDel, shortDel := 0, 0, 0, 0, 0
-		reworkTouches := 0
-		touched := map[string]bool{}
-		for _, ns := range ev.Numstats {
-			addTot += ns.Added
-			delTot += ns.Deleted
-			target := ns.NewPath
-			if target == "" {
-				target = ns.OldPath
-			}
-			if ns.OldPath != "" && ns.NewPath != "" && ns.OldPath != ns.NewPath {
-				if prev, ok := lastTouch[ns.OldPath]; ok {
-					lastTouch[ns.NewPath] = prev
-					delete(lastTouch, ns.OldPath)
-				}
-			}
-			if registry.DetectLanguage(target) == "" || registry.IsTestFile(target) {
-				continue
-			}
-			bizAdd += ns.Added
-			bizDel += ns.Deleted
-			if prev, ok := lastTouch[target]; ok && idx-prev <= 15 && ns.Deleted > 0 {
-				shortDel += ns.Deleted
-				if ns.Deleted >= 15 {
-					reworkTouches++
-				}
-			}
-			touched[target] = true
-		}
-		for f := range touched {
-			lastTouch[f] = idx
-		}
-		bizNet := bizAdd - bizDel
-		win = append(win, churnPoint{bizAdd: bizAdd, bizNet: bizNet, shortDel: shortDel})
-		if len(win) > 20 {
-			win = win[1:]
-		}
-		mass20, winBizAdd, winShortDel := 0, 0, 0
-		for _, wp := range win {
-			mass20 += wp.bizNet
-			winBizAdd += wp.bizAdd
-			winShortDel += wp.shortDel
-		}
-		churnRate := 0.0
-		if winBizAdd > 0 {
-			churnRate = math.Round(math.Min(100, float64(winShortDel)/float64(winBizAdd)*100)*10) / 10
-		}
-
-		isHead := idx == len(events)-1
-		snapM, outer, inners := graph.BuildSnapshot(curFiles, dup, isHead)
-		if idx == 0 {
-			baseLine = makeBaseline(snapM)
-		}
-		complexity := computeComplexity(snapM, baseLine)
-		if isHead {
-			headMetrics = snapM
-			headOuter = outer
-			headInners = inners
-		}
-
-		aid, aName, aInit, aColor := normAuthorKey(ev.AuthorName, ev.AuthorMail)
-		isFix := fixSubjectRe.MatchString(ev.Subject) || strings.Contains(ev.Subject, "修复")
-		as := authorMap[aid]
-		if as == nil {
-			as = &AuthorSummary{ID: aid, Name: aName, Email: ev.AuthorMail, Color: aColor, Initials: aInit}
-			authorMap[aid] = as
-		}
-		as.Commits++
-		as.AddLines += addTot
-		as.DelLines += delTot
-		as.BizNet += bizNet
-		if isFix {
-			as.FixCommits++
-		}
-		as.ReworkFiles += reworkTouches
-
-		shortSHA := ev.SHA
-		if len(shortSHA) > 7 {
-			shortSHA = shortSHA[:7]
-		}
-		commitRows = append(commitRows, store.CommitRow{
-			Seq: idx + 1, SHA: ev.SHA, ShortSHA: shortSHA, TS: ev.TS,
-			AuthorID: aid, AuthorName: aName, AuthorEmail: ev.AuthorMail,
-			Subject: ev.Subject, AddLines: addTot, DelLines: delTot, BizNet: bizNet,
-			FilesChanged: len(ev.Numstats), IsFix: isFix,
-			Metrics: store.CommitMetrics{
-				Complexity:       complexity,
-				Surface:          snapM.Surface,
-				Routes:           snapM.Routes,
-				Tables:           snapM.Tables,
-				Branches:         snapM.Branches,
-				DepEdges:         snapM.DepEdges,
-				BizLOC:           snapM.BizLOC,
-				TestLOC:          snapM.TestLOC,
-				TotalLOC:         snapM.TotalLOC,
-				WeightedFileLOC:  snapM.WeightedFileLOC,
-				MonolithFiles:    snapM.MonolithFiles,
-				LongFuncs:        snapM.LongFuncs,
-				NetCouplingEdges: snapM.NetCouplingEdges,
-				CycleNodes:       snapM.CycleNodes,
-				CycleRate:        snapM.CycleRate,
-				HardFindings:     snapM.HardFindings,
-				WarnFindings:     snapM.WarnFindings,
-				DebtMarkers:      snapM.DebtMarkers,
-				DupLines:         snapM.DupLines,
-				DupRate:          snapM.DupRate,
-				Mass20:           mass20,
-				ChurnRate:        churnRate,
-			},
-		})
-	}
-
-	hotspots, monoliths, findings := buildHeadArtifacts(curFiles)
-	dups := dup.TopPairs(30)
-	authors := make([]AuthorSummary, 0, len(authorMap))
-	for _, a := range authorMap {
-		authors = append(authors, *a)
-	}
-	sort.Slice(authors, func(i, j int) bool {
-		if authors[i].Commits != authors[j].Commits {
-			return authors[i].Commits > authors[j].Commits
-		}
-		return authors[i].Name < authors[j].Name
-	})
+	// 5. Replay commit stream in memory with rolling conserved window
+	rep := replayCommitStream(events, baseTree, cached, docSizes)
+	hotspots, monoliths, findings := buildHeadArtifacts(rep.curFiles)
+	dups := rep.dup.TopPairs(30)
+	subsystems := buildSubsystemGrowth(rep.baseModLOC, rep.curFiles)
 
 	// Build compact 30-point sparkline for multi-repo overview card
-	sparkStart := len(commitRows) - 30
-	if sparkStart < 0 {
-		sparkStart = 0
-	}
-	spark := make([]float64, 0, len(commitRows)-sparkStart)
-	for _, cr := range commitRows[sparkStart:] {
+	sparkStart := max(0, len(rep.commitRows)-30)
+	spark := make([]float64, 0, len(rep.commitRows)-sparkStart)
+	for _, cr := range rep.commitRows[sparkStart:] {
 		spark = append(spark, cr.Metrics.Complexity)
 	}
 
-	latestCommit := commitRows[len(commitRows)-1]
+	latestCommit := rep.commitRows[len(rep.commitRows)-1]
+	evoReport := buildEvoReport(absPath, rep.curFiles, rep.headMetrics, rep.headOuter, findings, rep.fixHotspots, latestCommit.Metrics)
 	latestB, _ := json.Marshal(latestCommit.Metrics)
-	outerB, _ := json.Marshal(headOuter)
+	outerB, _ := json.Marshal(rep.headOuter)
 	hotB, _ := json.Marshal(hotspots)
 	findB, _ := json.Marshal(findings)
 	monoB, _ := json.Marshal(monoliths)
 	dupB, _ := json.Marshal(dups)
-	authB, _ := json.Marshal(authors)
+	authB, _ := json.Marshal(rep.authors)
+	subB, _ := json.Marshal(subsystems)
+	evoB, _ := json.Marshal(evoReport)
 	sumB, _ := json.Marshal(map[string]any{
 		"headSha":     headSHA,
 		"branch":      branch,
-		"commitCount": len(commitRows),
-		"langLoc":     headMetrics.LangLOC,
+		"commitCount": len(rep.commitRows),
+		"langLoc":     rep.headMetrics.LangLOC,
+		"langTests":   rep.headMetrics.LangTests,
 		"latest":      latestCommit.Metrics,
 		"blobsCached": len(cached) - len(newlyParsed),
 		"blobsParsed": len(newlyParsed),
@@ -726,9 +606,9 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		Name:          repoName,
 		Path:          absPath,
 		DefaultBranch: branch,
-		Langs:         detectLangList(headMetrics.LangLOC),
+		Langs:         detectLangList(rep.headMetrics.LangLOC),
 		HeadSHA:       headSHA,
-		CommitCount:   len(commitRows),
+		CommitCount:   len(rep.commitRows),
 		Latest:        latestB,
 		Sparkline:     spark,
 		UpdatedAt:     now,
@@ -743,17 +623,19 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		Monoliths:     monoB,
 		Duplicates:    dupB,
 		Authors:       authB,
+		Subsystems:    subB,
+		Evo:           evoB,
 		Summary:       sumB,
 		UpdatedAt:     now,
 	}
 
-	if err := st.SaveScanResult(repoRec, commitRows, snapRec, headInners); err != nil {
+	if err := st.SaveScanResult(repoRec, rep.commitRows, snapRec, rep.headInners); err != nil {
 		return nil, err
 	}
 
 	return &ScanStats{
 		RepoID:      repoID,
-		Commits:     len(commitRows),
+		Commits:     len(rep.commitRows),
 		BlobsTotal:  len(neededKeys),
 		BlobsCached: len(neededKeys) - len(newlyParsed),
 		BlobsParsed: len(newlyParsed),

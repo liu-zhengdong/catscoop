@@ -30,45 +30,92 @@ type RepoRecord struct {
 }
 
 type CommitRow struct {
-	Seq          int             `json:"i"`
-	SHA          string          `json:"hash"`
-	ShortSHA     string          `json:"h"`
-	TS           int64           `json:"ts"`
-	AuthorID     string          `json:"a"`
-	AuthorName   string          `json:"authorName"`
-	AuthorEmail  string          `json:"authorEmail,omitempty"`
-	Subject      string          `json:"s"`
-	AddLines     int             `json:"add"`
-	DelLines     int             `json:"del"`
-	BizNet       int             `json:"bizNet"`
-	FilesChanged int             `json:"files"`
-	IsFix        bool            `json:"isFix"`
-	Metrics      CommitMetrics   `json:"m"`
+	Seq          int           `json:"i"`
+	SHA          string        `json:"hash"`
+	ShortSHA     string        `json:"h"`
+	TS           int64         `json:"ts"`
+	AuthorID     string        `json:"a"`
+	AuthorName   string        `json:"authorName"`
+	AuthorEmail  string        `json:"authorEmail,omitempty"`
+	Subject      string        `json:"s"`
+	AddLines     int           `json:"add"`
+	DelLines     int           `json:"del"`
+	BizNet       int           `json:"bizNet"`
+	FilesChanged int           `json:"files"`
+	IsFix        bool          `json:"isFix"`
+	Metrics      CommitMetrics `json:"m"`
 }
 
 type CommitMetrics struct {
-	Complexity       float64 `json:"complexity"`
-	Surface          int     `json:"surface"`
-	Routes           int     `json:"routes"`
-	Tables           int     `json:"tables"`
-	Branches         int     `json:"branches"`
-	DepEdges         int     `json:"depEdges"`
-	BizLOC           int     `json:"bizLoc"`
-	TestLOC          int     `json:"testLoc"`
-	TotalLOC         int     `json:"totalLoc"`
-	WeightedFileLOC  int     `json:"wFileLoc"`
-	MonolithFiles    int     `json:"bigFiles"`
-	LongFuncs        int     `json:"longFuncs"`
-	NetCouplingEdges int     `json:"couplingEdges"`
-	CycleNodes       int     `json:"cycleNodes"`
-	CycleRate        float64 `json:"cycleRate"`
-	HardFindings     int     `json:"hardFindings"`
-	WarnFindings     int     `json:"warnFindings"`
-	DebtMarkers      int     `json:"debtMarkers"`
-	DupLines         int     `json:"dupLines"`
-	DupRate          float64 `json:"dupRate"`
-	Mass20           int     `json:"mass20"`
-	ChurnRate        float64 `json:"churnRate"`
+	Complexity       float64        `json:"complexity"`
+	Surface          int            `json:"surface"`
+	Routes           int            `json:"routes"`
+	Tables           int            `json:"tables"`
+	Branches         int            `json:"branches"`
+	DepEdges         int            `json:"depEdges"`
+	BizLOC           int            `json:"bizLoc"`
+	TestLOC          int            `json:"testLoc"`
+	TotalLOC         int            `json:"totalLoc"`
+	TestCases        int            `json:"testCases"`
+	TestRatio        float64        `json:"testRatio"`
+	WeightedFileLOC  int            `json:"wFileLoc"`
+	MonolithFiles    int            `json:"bigFiles"`
+	LongFuncs        int            `json:"longFuncs"`
+	NetCouplingEdges int            `json:"couplingEdges"`
+	CycleNodes       int            `json:"cycleNodes"`
+	CycleRate        float64        `json:"cycleRate"`
+	HardFindings     int            `json:"hardFindings"`
+	WarnFindings     int            `json:"warnFindings"`
+	DebtMarkers      int            `json:"debtMarkers"`
+	TestSkips        int            `json:"testSkips"`
+	DupLines         int            `json:"dupLines"`
+	DupRate          float64        `json:"dupRate"`
+	BootKB           float64        `json:"bootKB"`
+	WsKB             float64        `json:"wsKB"`
+	CogTokK          float64        `json:"cogTokK"`
+	Mass20           int            `json:"mass20"`
+	ChurnRate        float64        `json:"churnRate"`
+	ReworkRate       float64        `json:"reworkRate"`
+	AdrChanged       bool           `json:"adrChanged,omitempty"`
+	AdrChanges20     int            `json:"adrChanges20"`
+	InnerFixes       int            `json:"innerFixes,omitempty"`
+	CISec            *float64       `json:"ciSec,omitempty"`
+	CIConclusion     string         `json:"ciConclusion,omitempty"`
+	CIRunID          int64          `json:"ciRunId,omitempty"`
+	LangTests        map[string]int `json:"langTests,omitempty"`
+}
+
+type BenchMetric struct {
+	NsPerOp     float64 `json:"ns,omitempty"`
+	BytesPerOp  float64 `json:"bytes,omitempty"`
+	AllocsPerOp float64 `json:"allocs,omitempty"`
+	Value       float64 `json:"val,omitempty"`
+	Unit        string  `json:"unit,omitempty"`
+}
+
+type BenchRecord struct {
+	RepoID  string                 `json:"repoId,omitempty"`
+	SHA     string                 `json:"hash"`
+	FullSHA string                 `json:"fullHash,omitempty"`
+	Tag     string                 `json:"tag,omitempty"`
+	TS      int64                  `json:"ts"`
+	Msg     string                 `json:"msg,omitempty"`
+	Env     string                 `json:"env,omitempty"`
+	Go      map[string]BenchMetric `json:"go,omitempty"`
+	Web     map[string]float64     `json:"web,omitempty"`
+	Custom  map[string]BenchMetric `json:"custom,omitempty"`
+}
+
+type CIRecord struct {
+	RepoID      string          `json:"repoId,omitempty"`
+	SHA         string          `json:"sha"`
+	RunID       int64           `json:"runId"`
+	Conclusion  string          `json:"conclusion"`
+	DurationSec float64         `json:"durationSec"`
+	TestPassed  int             `json:"testPassed,omitempty"`
+	TestSkipped int             `json:"testSkipped,omitempty"`
+	Details     json.RawMessage `json:"details,omitempty"`
+	TS          int64           `json:"ts"`
 }
 
 type RepoSnapshot struct {
@@ -80,6 +127,8 @@ type RepoSnapshot struct {
 	Monoliths     json.RawMessage
 	Duplicates    json.RawMessage
 	Authors       json.RawMessage
+	Subsystems    json.RawMessage
+	Evo           json.RawMessage
 	Summary       json.RawMessage
 	UpdatedAt     int64
 }
@@ -166,6 +215,8 @@ CREATE TABLE IF NOT EXISTS repo_snapshots (
 	monoliths_json BLOB NOT NULL,
 	duplicates_json BLOB NOT NULL,
 	authors_json BLOB NOT NULL,
+	subsystems_json BLOB NOT NULL DEFAULT '[]',
+	evo_json BLOB NOT NULL DEFAULT '{}',
 	summary_json BLOB NOT NULL,
 	updated_at INTEGER NOT NULL,
 	FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
@@ -178,9 +229,42 @@ CREATE TABLE IF NOT EXISTS repo_inner_topology (
 	PRIMARY KEY (repo_id, module_id),
 	FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS bench_runs (
+	repo_id TEXT NOT NULL,
+	sha TEXT NOT NULL,
+	ts INTEGER NOT NULL,
+	record_json BLOB NOT NULL,
+	PRIMARY KEY (repo_id, sha),
+	FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_bench_runs_repo_ts ON bench_runs(repo_id, ts);
+
+CREATE TABLE IF NOT EXISTS ci_runs (
+	repo_id TEXT NOT NULL,
+	sha TEXT NOT NULL,
+	run_id INTEGER NOT NULL DEFAULT 0,
+	conclusion TEXT NOT NULL DEFAULT '',
+	duration_sec REAL NOT NULL DEFAULT 0,
+	test_passed INTEGER NOT NULL DEFAULT 0,
+	test_skipped INTEGER NOT NULL DEFAULT 0,
+	details_json BLOB NOT NULL DEFAULT '{}',
+	ts INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (repo_id, sha),
+	FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+);
 `
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	// Backwards-compatible column additions for existing local DBs.
+	for _, alter := range []string{
+		`ALTER TABLE repo_snapshots ADD COLUMN subsystems_json BLOB NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE repo_snapshots ADD COLUMN evo_json BLOB NOT NULL DEFAULT '{}'`,
+	} {
+		_, _ = db.Exec(alter)
+	}
+	return nil
 }
 
 func (s *Store) UpsertRepo(r RepoRecord) error {
@@ -418,11 +502,19 @@ ON CONFLICT(id) DO UPDATE SET
 		}
 	}
 
+	subB := []byte(snap.Subsystems)
+	if len(subB) == 0 {
+		subB = []byte("[]")
+	}
+	evoB := []byte(snap.Evo)
+	if len(evoB) == 0 {
+		evoB = []byte("{}")
+	}
 	if _, err := tx.Exec(`
-INSERT OR REPLACE INTO repo_snapshots (repo_id, head_sha, outer_topology_json, hotspots_json, findings_json, monoliths_json, duplicates_json, authors_json, summary_json, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT OR REPLACE INTO repo_snapshots (repo_id, head_sha, outer_topology_json, hotspots_json, findings_json, monoliths_json, duplicates_json, authors_json, subsystems_json, evo_json, summary_json, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		snap.RepoID, snap.HeadSHA, []byte(snap.OuterTopology), []byte(snap.Hotspots), []byte(snap.Findings),
-		[]byte(snap.Monoliths), []byte(snap.Duplicates), []byte(snap.Authors), []byte(snap.Summary), snap.UpdatedAt); err != nil {
+		[]byte(snap.Monoliths), []byte(snap.Duplicates), []byte(snap.Authors), subB, evoB, []byte(snap.Summary), snap.UpdatedAt); err != nil {
 		return err
 	}
 
@@ -486,9 +578,9 @@ FROM commits WHERE repo_id=? ORDER BY seq ASC`, repoID)
 
 func (s *Store) GetSnapshot(repoID string) (*RepoSnapshot, error) {
 	var snap RepoSnapshot
-	var outer, hot, find, mono, dup, auth, sum []byte
-	err := s.db.QueryRow(`SELECT repo_id, head_sha, outer_topology_json, hotspots_json, findings_json, monoliths_json, duplicates_json, authors_json, summary_json, updated_at FROM repo_snapshots WHERE repo_id=?`, repoID).
-		Scan(&snap.RepoID, &snap.HeadSHA, &outer, &hot, &find, &mono, &dup, &auth, &sum, &snap.UpdatedAt)
+	var outer, hot, find, mono, dup, auth, subs, evo, sum []byte
+	err := s.db.QueryRow(`SELECT repo_id, head_sha, outer_topology_json, hotspots_json, findings_json, monoliths_json, duplicates_json, authors_json, subsystems_json, evo_json, summary_json, updated_at FROM repo_snapshots WHERE repo_id=?`, repoID).
+		Scan(&snap.RepoID, &snap.HeadSHA, &outer, &hot, &find, &mono, &dup, &auth, &subs, &evo, &sum, &snap.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -501,8 +593,114 @@ func (s *Store) GetSnapshot(repoID string) (*RepoSnapshot, error) {
 	snap.Monoliths = json.RawMessage(mono)
 	snap.Duplicates = json.RawMessage(dup)
 	snap.Authors = json.RawMessage(auth)
+	snap.Subsystems = json.RawMessage(subs)
+	snap.Evo = json.RawMessage(evo)
 	snap.Summary = json.RawMessage(sum)
 	return &snap, nil
+}
+
+func (s *Store) UpsertBenchRecords(repoID string, recs []BenchRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO bench_runs (repo_id, sha, ts, record_json) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, r := range recs {
+		sha := r.FullSHA
+		if sha == "" {
+			sha = r.SHA
+		}
+		if sha == "" {
+			continue
+		}
+		b, err := json.Marshal(r)
+		if err != nil {
+			continue
+		}
+		if _, err := stmt.Exec(repoID, sha, r.TS, b); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListBenchRecords(repoID string) ([]BenchRecord, error) {
+	rows, err := s.db.Query(`SELECT record_json FROM bench_runs WHERE repo_id=? ORDER BY ts ASC, sha ASC`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BenchRecord
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var r BenchRecord
+		if json.Unmarshal(raw, &r) == nil {
+			out = append(out, r)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertCIRecords(repoID string, recs []CIRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO ci_runs (repo_id, sha, run_id, conclusion, duration_sec, test_passed, test_skipped, details_json, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, r := range recs {
+		if r.SHA == "" {
+			continue
+		}
+		det := []byte(r.Details)
+		if len(det) == 0 {
+			det = []byte("{}")
+		}
+		if _, err := stmt.Exec(repoID, r.SHA, r.RunID, r.Conclusion, r.DurationSec, r.TestPassed, r.TestSkipped, det, r.TS); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListCIRecords(repoID string) (map[string]CIRecord, error) {
+	rows, err := s.db.Query(`SELECT sha, run_id, conclusion, duration_sec, test_passed, test_skipped, details_json, ts FROM ci_runs WHERE repo_id=?`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]CIRecord{}
+	for rows.Next() {
+		var r CIRecord
+		var det []byte
+		if err := rows.Scan(&r.SHA, &r.RunID, &r.Conclusion, &r.DurationSec, &r.TestPassed, &r.TestSkipped, &det, &r.TS); err != nil {
+			return nil, err
+		}
+		r.Details = json.RawMessage(det)
+		out[r.SHA] = r
+		if len(r.SHA) >= 7 {
+			out[r.SHA[:7]] = r
+		}
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) GetInnerTopology(repoID, moduleID string) (json.RawMessage, error) {
