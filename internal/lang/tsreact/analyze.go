@@ -271,14 +271,28 @@ func (a *tsAnalyzer) collectExportStmt(n *gts.Node) {
 		return
 	}
 	isTypeOnly, hasStar := false, false
+	hasExportClause, hasRuntimeSpecifier := false, false
 	for i := 0; i < n.ChildCount(); i++ {
-		ct := n.Child(i).Type(a.l)
-		if ct == "type" && i <= 2 {
+		c := n.Child(i)
+		ct := c.Type(a.l)
+		if i <= 2 && (ct == "type" || (ct == "ERROR" && strings.TrimSpace(c.Text(a.src)) == "type")) {
 			isTypeOnly = true
 		}
 		if ct == "*" {
 			hasStar = true
 		}
+		if ct == "export_clause" {
+			hasExportClause = true
+			for k := 0; k < c.NamedChildCount(); k++ {
+				sp := c.NamedChild(k)
+				if sp.Type(a.l) == "export_specifier" && !hasTypeToken(sp, a.l) {
+					hasRuntimeSpecifier = true
+				}
+			}
+		}
+	}
+	if hasExportClause && !hasRuntimeSpecifier {
+		isTypeOnly = true
 	}
 	if hasStar && !isTypeOnly {
 		a.starExports++
