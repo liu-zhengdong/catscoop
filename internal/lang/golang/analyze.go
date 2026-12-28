@@ -85,11 +85,13 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 
 	ir.TopSymbols, ir.RefSymbols = collectFileSymbols(file)
 	ir.Routes, ir.Tables = extractRoutesAndTables(file)
+	pkgInitLits := collectPkgInitFuncLits(file)
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		var body *ast.BlockStmt
 		var results *ast.FieldList
 		var name, display string
+		var isPkgInit bool
 		switch f := n.(type) {
 		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.SwitchStmt, *ast.TypeSwitchStmt:
 			ir.Branches++
@@ -99,16 +101,19 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 			if f.Recv != nil && len(f.Recv.List) > 0 {
 				recv := strings.TrimPrefix(types.ExprString(f.Recv.List[0].Type), "*")
 				display = recv + "." + name
+			} else if name == "init" {
+				isPkgInit = true
 			}
 		case *ast.FuncLit:
 			body, results, name, display = f.Body, f.Type.Results, "func", "func@"+strconv.Itoa(lineOf(f.Pos()))
+			isPkgInit = pkgInitLits[f]
 		default:
 			return true
 		}
 		if body == nil {
 			return false
 		}
-		ir.Findings = append(ir.Findings, scanFuncPerf(relPath, display, n, body, results, aliases, allowed, lineOf)...)
+		ir.Findings = append(ir.Findings, scanFuncPerf(relPath, display, n, body, results, aliases, allowed, isPkgInit, lineOf)...)
 		startLn, endLn := lineOf(n.Pos()), lineOf(body.End())
 		fnLOC := endLn - startLn + 1
 		if fnLOC >= lang.MinTrackedFuncLOC {
@@ -422,7 +427,31 @@ func scanTickerLeaks(relPath, fnSym string, body *ast.BlockStmt, results *ast.Fi
 	return out
 }
 
-func scanFuncPerf(relPath, fnSym string, fnNode ast.Node, body *ast.BlockStmt, results *ast.FieldList, aliases importAliases, allowed map[int]bool, lineOf func(token.Pos) int) []lang.Finding {
+func collectPkgInitFuncLits(file *ast.File) map[*ast.FuncLit]bool {
+	m := map[*ast.FuncLit]bool{}
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, val := range vs.Values {
+				if call, ok := val.(*ast.CallExpr); ok {
+					if lit, ok := call.Fun.(*ast.FuncLit); ok {
+						m[lit] = true
+					}
+				}
+			}
+		}
+	}
+	return m
+}
+
+func scanFuncPerf(relPath, fnSym string, fnNode ast.Node, body *ast.BlockStmt, results *ast.FieldList, aliases importAliases, allowed map[int]bool, isPkgInit bool, lineOf func(token.Pos) int) []lang.Finding {
 	out := scanTickerLeaks(relPath, fnSym, body, results, aliases, allowed, lineOf)
 	strVars := collectStrVars(fnNode)
 
@@ -474,7 +503,7 @@ func scanFuncPerf(relPath, fnSym string, fnNode ast.Node, body *ast.BlockStmt, r
 				if sel, ok := cur.Fun.(*ast.SelectorExpr); ok {
 					ln := lineOf(cur.Pos())
 					if x, ok := sel.X.(*ast.Ident); ok {
-						if aliases.regexpNames[x.Name] && (sel.Sel.Name == "Compile" || sel.Sel.Name == "MustCompile" ||
+						if !isPkgInit && aliases.regexpNames[x.Name] && (sel.Sel.Name == "Compile" || sel.Sel.Name == "MustCompile" ||
 							sel.Sel.Name == "CompilePOSIX" || sel.Sel.Name == "MustCompilePOSIX") {
 							if !lang.IsAllowedLine(allowed, ln) {
 								out = append(out, lang.Finding{

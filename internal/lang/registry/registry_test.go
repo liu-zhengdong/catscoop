@@ -43,6 +43,18 @@ func Good(items []string) {
 		_ = regexp.MustCompile(s)
 	}
 }
+var precompiled = func() []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for _, p := range []string{"^a$", "^b$"} {
+		out = append(out, regexp.MustCompile(p))
+	}
+	return out
+}()
+func init() {
+	for _, p := range []string{"^c$"} {
+		_ = regexp.MustCompile(p)
+	}
+}
 `)
 	ir, ok := registry.Analyze("internal/demo/bad.go", src)
 	if !ok {

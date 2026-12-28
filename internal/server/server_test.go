@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/liu-zhengdong/catscoop/internal/engine"
@@ -121,5 +122,48 @@ func TestEndToEndScanAndSlicedAPI(t *testing.T) {
 	hot := getJSON("/api/repos/" + stats1.RepoID + "/hotspots?tab=findings&severity=hard")
 	if int(hot["total"].(float64)) != 1 {
 		t.Fatalf("expected 1 hard finding (loop-regexp-compile), got %v", hot)
+	}
+}
+
+func TestStaticAssetsNotShadowedBySPAFallback(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv := httptest.NewServer(server.New(st, "test").Handler())
+	defer srv.Close()
+
+	// Missing asset must return 404 instead of text/html SPA fallback
+	resp, err := http.Get(srv.URL + "/assets/does-not-exist.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing asset, got %d (content-type=%s)", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	// If built assets exist in webdist, verify JS asset is served as JS (regression for Windows filepath.Clean UNC bug)
+	entries, err := os.ReadDir("webdist/assets")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".js") {
+			continue
+		}
+		r, err := http.Get(srv.URL + "/assets/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		ct := r.Header.Get("Content-Type")
+		if r.StatusCode != http.StatusOK || !strings.Contains(ct, "javascript") {
+			t.Fatalf("GET /assets/%s -> status=%d content-type=%q, want 200 javascript", e.Name(), r.StatusCode, ct)
+		}
 	}
 }

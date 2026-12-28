@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -429,7 +430,7 @@ func (s *Server) staticHandler() http.Handler {
 	}
 	fileSrv := http.FileServer(http.FS(sub))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+r.URL.Path)), "/")
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if clean == "" {
 			clean = "index.html"
 		}
@@ -445,6 +446,10 @@ func (s *Server) staticHandler() http.Handler {
 				fileSrv.ServeHTTP(w, r)
 				return
 			}
+		}
+		if strings.HasPrefix(clean, "assets/") {
+			http.NotFound(w, r)
+			return
 		}
 		// SPA fallback to index.html
 		idx, err := fs.ReadFile(sub, "index.html")
