@@ -147,24 +147,364 @@ func AnalyzeWithTag(relPath string, src []byte, langTag string, isTSX bool, isTe
 	return analyzeSource(relPath, src, src, langTag, isTSX, isTest)
 }
 
-func analyzeSource(relPath string, fullSrc []byte, parseSrc []byte, langTag string, isTSX bool, isTest bool) lang.FileIR {
-	ir := lang.FileIR{
-		Path:   relPath,
-		Lang:   langTag,
-		Module: ModuleOf(relPath),
-		IsTest: isTest,
-		LOC:    lang.CountLOC(fullSrc),
-		Bytes:  len(fullSrc),
-	}
-	ir.DebtMarkers, ir.TestSkips = lang.CountDebtMarkers(fullSrc, isTest)
-	if !isTest && !lang.IsLocaleDataPath(relPath) {
-		ir.Dup = lang.ExtractDupFingerprint(fullSrc)
-	}
+type vueLeakCand struct {
+	ln     int
+	symbol string
+	sig    string
+}
 
-	src := parseSrc
+type tsAnalyzer struct {
+	ir            *lang.FileIR
+	l             *gts.Language
+	src           []byte
+	relPath       string
+	langTag       string
+	isTest        bool
+	isVueFile     bool
+	hasVueCleanup bool
+	allowed       map[int]bool
+	hookAliases   map[string]string
+	vueHookKinds  map[string]string
+	importIndex   map[string]int
+	vueLeakCands  []vueLeakCand
+	starExports   int
+	anyTypeCount  int
+}
+
+func (a *tsAnalyzer) addImport(spec string, runtime bool, n *gts.Node) {
+	if spec == "" {
+		return
+	}
+	if idx, ok := a.importIndex[spec]; ok {
+		a.ir.Imports[idx].Runtime = a.ir.Imports[idx].Runtime || runtime
+		return
+	}
+	a.importIndex[spec] = len(a.ir.Imports)
+	a.ir.Imports = append(a.ir.Imports, lang.ImportRef{Spec: spec, Runtime: runtime, Line: int(n.StartPoint().Row) + 1})
+}
+
+func (a *tsAnalyzer) walkImports(n *gts.Node) {
+	if n == nil {
+		return
+	}
+	switch n.Type(a.l) {
+	case "import_statement":
+		a.collectImportStmt(n)
+	case "export_statement":
+		a.collectExportStmt(n)
+	}
+	for i := 0; i < n.ChildCount(); i++ {
+		a.walkImports(n.Child(i))
+	}
+}
+
+func (a *tsAnalyzer) collectImportStmt(n *gts.Node) {
+	srcN := n.ChildByFieldName("source", a.l)
+	if srcN == nil {
+		return
+	}
+	spec := unquote(srcN.Text(a.src))
+	if spec == "vue" || strings.HasPrefix(spec, "@vue/") {
+		a.isVueFile = true
+	}
+	isTypeOnly, hasRuntime := false, false
+	for i := 0; i < n.ChildCount(); i++ {
+		c := n.Child(i)
+		ct := c.Type(a.l)
+		if ct == "type" && i <= 2 {
+			isTypeOnly = true
+		}
+		if ct == "import_clause" {
+			hasRuntime = a.inspectImportClause(c) || hasRuntime
+		}
+	}
+	a.addImport(spec, !isTypeOnly && (hasRuntime || n.NamedChildCount() == 1), n)
+}
+
+func (a *tsAnalyzer) inspectImportClause(clause *gts.Node) bool {
+	hasRuntime := false
+	for j := 0; j < clause.ChildCount(); j++ {
+		cc := clause.Child(j)
+		switch cc.Type(a.l) {
+		case "identifier", "namespace_import":
+			hasRuntime = true
+		case "named_imports":
+			for k := 0; k < cc.NamedChildCount(); k++ {
+				sp := cc.NamedChild(k)
+				if sp.Type(a.l) != "import_specifier" || hasTypeToken(sp, a.l) {
+					continue
+				}
+				hasRuntime = true
+				name, alias := lang.FieldText(sp, a.l, "name", a.src), lang.FieldText(sp, a.l, "alias", a.src)
+				if name != "" && alias != "" {
+					if kind, ok := a.hookAliases[name]; ok {
+						a.hookAliases[alias] = kind
+					}
+					if kind, ok := a.vueHookKinds[name]; ok {
+						a.vueHookKinds[alias] = kind
+					}
+				}
+			}
+		}
+	}
+	return hasRuntime
+}
+
+func hasTypeToken(sp *gts.Node, l *gts.Language) bool {
+	for m := 0; m < sp.ChildCount(); m++ {
+		if sp.Child(m).Type(l) == "type" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *tsAnalyzer) collectExportStmt(n *gts.Node) {
+	srcN := n.ChildByFieldName("source", a.l)
+	if srcN == nil {
+		return
+	}
+	isTypeOnly, hasStar := false, false
+	for i := 0; i < n.ChildCount(); i++ {
+		ct := n.Child(i).Type(a.l)
+		if ct == "type" && i <= 2 {
+			isTypeOnly = true
+		}
+		if ct == "*" {
+			hasStar = true
+		}
+	}
+	if hasStar && !isTypeOnly {
+		a.starExports++
+	}
+	a.addImport(unquote(srcN.Text(a.src)), !isTypeOnly, n)
+}
+
+func (a *tsAnalyzer) hasReturnInCallback(n *gts.Node) bool {
+	if n == nil {
+		return false
+	}
+	t := n.Type(a.l)
+	if t == "return_statement" && n.NamedChildCount() > 0 {
+		return true
+	}
+	if funcNodeTypes[t] {
+		return false
+	}
+	for i := 0; i < n.ChildCount(); i++ {
+		if a.hasReturnInCallback(n.Child(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *tsAnalyzer) findLeakSignal(n *gts.Node) string {
+	if n == nil {
+		return ""
+	}
+	t := n.Type(a.l)
+	if t == "call_expression" || t == "new_expression" {
+		fn := n.ChildByFieldName("function", a.l)
+		if fn == nil {
+			fn = n.ChildByFieldName("constructor", a.l)
+		}
+		if fn != nil {
+			txt := fn.Text(a.src)
+			if idx := strings.LastIndex(txt, "."); idx >= 0 {
+				txt = txt[idx+1:]
+			}
+			if hardEffectLeakSignals[txt] {
+				return txt
+			}
+		}
+	}
+	for i := 0; i < n.ChildCount(); i++ {
+		if s := a.findLeakSignal(n.Child(i)); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func firstCallbackBlock(call *gts.Node, l *gts.Language) *gts.Node {
+	args := call.ChildByFieldName("arguments", l)
+	if args == nil || args.NamedChildCount() == 0 {
+		return nil
+	}
+	cb := args.NamedChild(0)
+	if cb.Type(l) != "arrow_function" && cb.Type(l) != "function_expression" {
+		return nil
+	}
+	body := cb.ChildByFieldName("body", l)
+	if body != nil && body.Type(l) == "statement_block" {
+		return body
+	}
+	return nil
+}
+
+var (
+	vueCleanupCalls = map[string]bool{
+		"onUnmounted": true, "onBeforeUnmount": true, "onScopeDispose": true,
+		"removeEventListener": true, "clearInterval": true, "disconnect": true, "unsubscribe": true,
+	}
+	tsTestCalls = map[string]bool{"it": true, "test": true, "it.only": true, "test.only": true}
+)
+
+func (a *tsAnalyzer) walkNode(n *gts.Node) {
+	if n == nil {
+		return
+	}
+	t := n.Type(a.l)
+	if branchNodeTypes[t] {
+		a.ir.Branches++
+	}
+	if t == "predefined_type" && n.Text(a.src) == "any" {
+		a.anyTypeCount++
+	}
+	if funcNodeTypes[t] {
+		startLn, endLn := int(n.StartPoint().Row)+1, int(n.EndPoint().Row)+1
+		name := inferFuncName(n, a.l, a.src)
+		idx, before := len(a.ir.Functions), a.ir.Branches
+		a.ir.Functions = append(a.ir.Functions, lang.FuncInfo{Name: name, DisplayName: name, Line: startLn, EndLine: endLn, LOC: endLn - startLn + 1})
+		defer func() { a.ir.Functions[idx].Branches = a.ir.Branches - before }()
+	}
+	if t == "call_expression" {
+		a.inspectCall(n)
+	}
+	for i := 0; i < n.ChildCount(); i++ {
+		a.walkNode(n.Child(i))
+	}
+}
+
+func (a *tsAnalyzer) inspectCall(n *gts.Node) {
+	fn := n.ChildByFieldName("function", a.l)
+	if fn == nil {
+		return
+	}
+	if fn.Type(a.l) == "import" {
+		args := n.ChildByFieldName("arguments", a.l)
+		if args != nil && args.NamedChildCount() > 0 && args.NamedChild(0).Type(a.l) == "string" {
+			a.addImport(unquote(args.NamedChild(0).Text(a.src)), true, n)
+		}
+		return
+	}
+	full := fn.Text(a.src)
+	short := full
+	if idx := strings.LastIndex(short, "."); idx >= 0 {
+		short = short[idx+1:]
+	}
+	if a.isTest && tsTestCalls[full] {
+		a.ir.TestCases++
+	}
+	if a.isVueFile && vueCleanupCalls[short] {
+		a.hasVueCleanup = true
+	}
+	ln := int(n.StartPoint().Row) + 1
+	if kind, ok := a.hookAliases[short]; ok {
+		a.recordReactHook(kind, n, ln)
+	} else if a.isVueFile {
+		a.recordVueHook(short, n, ln)
+	}
+}
+
+func (a *tsAnalyzer) recordReactHook(kind string, n *gts.Node, ln int) {
+	switch kind {
+	case "states":
+		a.ir.HookStates++
+	case "refs":
+		a.ir.HookRefs++
+	case "effects":
+		a.ir.HookEffects++
+		if a.isTest || lang.IsAllowedLine(a.allowed, ln) {
+			return
+		}
+		if body := firstCallbackBlock(n, a.l); body != nil {
+			if sig := a.findLeakSignal(body); sig != "" && !a.hasReturnInCallback(body) {
+				a.ir.Findings = append(a.ir.Findings, lang.Finding{
+					Rule:     "react/effect-no-cleanup",
+					Severity: lang.SeverityHard,
+					Lang:     a.langTag,
+					File:     a.relPath,
+					Line:     ln,
+					Symbol:   "useEffect",
+					Detail:   fmt.Sprintf("useEffect 注册了 %s 但缺少清理 return，存在监听/订阅泄漏风险", sig),
+				})
+			}
+		}
+	}
+}
+
+func (a *tsAnalyzer) recordVueHook(short string, n *gts.Node, ln int) {
+	switch a.vueHookKinds[short] {
+	case "vue-state":
+		a.ir.HookStates++
+	case "vue-effect":
+		a.ir.HookEffects++
+	case "vue-mounted":
+		a.ir.HookEffects++
+		if a.isTest || lang.IsAllowedLine(a.allowed, ln) {
+			return
+		}
+		if body := firstCallbackBlock(n, a.l); body != nil {
+			if sig := a.findLeakSignal(body); sig != "" {
+				a.vueLeakCands = append(a.vueLeakCands, vueLeakCand{ln: ln, symbol: short, sig: sig})
+			}
+		}
+	}
+}
+
+func (a *tsAnalyzer) emitSummaryFindings() {
+	if !a.hasVueCleanup {
+		for _, c := range a.vueLeakCands {
+			a.ir.Findings = append(a.ir.Findings, lang.Finding{
+				Rule:     "vue/lifecycle-no-cleanup",
+				Severity: lang.SeverityHard,
+				Lang:     a.langTag,
+				File:     a.relPath,
+				Line:     c.ln,
+				Symbol:   c.symbol,
+				Detail:   fmt.Sprintf("%s 注册了 %s 但同文件未见 onUnmounted/清理调用，存在监听/订阅泄漏风险", c.symbol, c.sig),
+			})
+		}
+	}
+	if totalStates := a.ir.HookStates + a.ir.HookRefs; totalStates >= 25 {
+		rule, detail := "react/state-overload", fmt.Sprintf("组件/Hook 含 %d 个状态钩子（%d useState + %d useRef），建议拆子组件或自定义 Hook", totalStates, a.ir.HookStates, a.ir.HookRefs)
+		if a.isVueFile {
+			rule, detail = "vue/state-overload", fmt.Sprintf("Vue 组件/Composable 含 %d 个响应式状态（ref/reactive/computed），建议拆子组件或 composable", totalStates)
+		}
+		a.ir.Findings = append(a.ir.Findings, lang.Finding{
+			Rule: rule, Severity: lang.SeverityWarn, Lang: a.langTag, File: a.relPath, Line: 1, Symbol: path.Base(a.relPath), Detail: detail,
+		})
+	}
+	if a.starExports >= 3 && !lang.IsAllowedLine(a.allowed, 1) {
+		a.ir.Findings = append(a.ir.Findings, lang.Finding{
+			Rule:     "ts/barrel-star-reexport",
+			Severity: lang.SeverityWarn,
+			Lang:     a.langTag,
+			File:     a.relPath,
+			Line:     1,
+			Symbol:   path.Base(a.relPath),
+			Detail:   fmt.Sprintf("桶文件包含 %d 条 export * 再导出，易引入循环依赖与 Tree-shaking 退化", a.starExports),
+		})
+	}
+	if a.anyTypeCount >= 6 {
+		a.ir.Findings = append(a.ir.Findings, lang.Finding{
+			Rule:     "ts/explicit-any-cluster",
+			Severity: lang.SeverityInfo,
+			Lang:     a.langTag,
+			File:     a.relPath,
+			Line:     1,
+			Symbol:   path.Base(a.relPath),
+			Detail:   fmt.Sprintf("单文件含 %d 处显式 any 类型，类型护栏退化", a.anyTypeCount),
+		})
+	}
+}
+
+func analyzeSource(relPath string, fullSrc []byte, parseSrc []byte, langTag string, isTSX bool, isTest bool) lang.FileIR {
+	ir := lang.InitFileIR(relPath, langTag, ModuleOf(relPath), fullSrc, isTest)
 	pp := getPool(isTSX)
-	l := pp.Language()
-	tree, err := pp.ParseStrict(src)
+	tree, err := pp.ParseStrict(parseSrc)
 	if err != nil {
 		ir.ParseError = err.Error()
 		return ir
@@ -179,357 +519,28 @@ func analyzeSource(relPath string, fullSrc []byte, parseSrc []byte, langTag stri
 		ir.ParseError = "syntax error in AST"
 	}
 
-	allowed := lang.AllowLines(fullSrc)
-	hookAliases := map[string]string{
-		"useState":  "states",
-		"useRef":    "refs",
-		"useEffect": "effects",
+	a := &tsAnalyzer{
+		ir:        &ir,
+		l:         pp.Language(),
+		src:       parseSrc,
+		relPath:   relPath,
+		langTag:   langTag,
+		isTest:    isTest,
+		isVueFile: langTag == "vue",
+		allowed:   lang.AllowLines(fullSrc),
+		hookAliases: map[string]string{
+			"useState": "states", "useRef": "refs", "useEffect": "effects",
+		},
+		vueHookKinds: map[string]string{
+			"ref": "vue-state", "shallowRef": "vue-state", "reactive": "vue-state", "shallowReactive": "vue-state",
+			"computed": "vue-state", "watch": "vue-effect", "watchEffect": "vue-effect", "onMounted": "vue-mounted",
+		},
+		importIndex: map[string]int{},
 	}
-	vueHookKinds := map[string]string{
-		"ref":             "vue-state",
-		"shallowRef":      "vue-state",
-		"reactive":        "vue-state",
-		"shallowReactive": "vue-state",
-		"computed":        "vue-state",
-		"watch":           "vue-effect",
-		"watchEffect":     "vue-effect",
-		"onMounted":       "vue-mounted",
+	a.walkImports(root)
+	a.walkNode(root)
+	if !isTest {
+		a.emitSummaryFindings()
 	}
-	isVueFile := langTag == "vue"
-	hasVueCleanup := false
-	type vueLeakCand struct {
-		ln     int
-		symbol string
-		sig    string
-	}
-	var vueLeakCands []vueLeakCand
-	importIndex := map[string]int{}
-	addImport := func(spec string, runtime bool, n *gts.Node) {
-		if spec == "" {
-			return
-		}
-		if idx, ok := importIndex[spec]; ok {
-			ir.Imports[idx].Runtime = ir.Imports[idx].Runtime || runtime
-			return
-		}
-		importIndex[spec] = len(ir.Imports)
-		ir.Imports = append(ir.Imports, lang.ImportRef{Spec: spec, Runtime: runtime, Line: int(n.StartPoint().Row) + 1})
-	}
-	starExports := 0
-	anyTypeCount := 0
-
-	// Pass 1: collect imports/exports & hook import aliases
-	var walkImports func(n *gts.Node)
-	walkImports = func(n *gts.Node) {
-		if n == nil {
-			return
-		}
-		switch n.Type(l) {
-		case "import_statement":
-			srcN := n.ChildByFieldName("source", l)
-			if srcN != nil {
-				spec := unquote(srcN.Text(src))
-				if spec == "vue" || strings.HasPrefix(spec, "@vue/") {
-					isVueFile = true
-				}
-				isTypeOnly := false
-				hasRuntime := false
-				for i := 0; i < n.ChildCount(); i++ {
-					c := n.Child(i)
-					ct := c.Type(l)
-					if ct == "type" && i <= 2 {
-						isTypeOnly = true
-					}
-					if ct == "import_clause" {
-						for j := 0; j < c.ChildCount(); j++ {
-							cc := c.Child(j)
-							switch cc.Type(l) {
-							case "identifier", "namespace_import":
-								hasRuntime = true
-							case "named_imports":
-								for k := 0; k < cc.NamedChildCount(); k++ {
-									sp := cc.NamedChild(k)
-									if sp.Type(l) != "import_specifier" {
-										continue
-									}
-									spType := false
-									for m := 0; m < sp.ChildCount(); m++ {
-										if sp.Child(m).Type(l) == "type" {
-											spType = true
-										}
-									}
-									if !spType {
-										hasRuntime = true
-										nameN := sp.ChildByFieldName("name", l)
-										aliasN := sp.ChildByFieldName("alias", l)
-										if nameN != nil && aliasN != nil {
-											if kind, ok := hookAliases[nameN.Text(src)]; ok {
-												hookAliases[aliasN.Text(src)] = kind
-											}
-											if kind, ok := vueHookKinds[nameN.Text(src)]; ok {
-												vueHookKinds[aliasN.Text(src)] = kind
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-				// Side-effect import (`import "./foo"`) has only source named child.
-				addImport(spec, !isTypeOnly && (hasRuntime || n.NamedChildCount() == 1), n)
-			}
-		case "export_statement":
-			srcN := n.ChildByFieldName("source", l)
-			if srcN != nil {
-				spec := unquote(srcN.Text(src))
-				isTypeOnly := false
-				hasStar := false
-				for i := 0; i < n.ChildCount(); i++ {
-					ct := n.Child(i).Type(l)
-					if ct == "type" && i <= 2 {
-						isTypeOnly = true
-					}
-					if ct == "*" {
-						hasStar = true
-					}
-				}
-				if hasStar && !isTypeOnly {
-					starExports++
-				}
-				addImport(spec, !isTypeOnly, n)
-			}
-		}
-		for i := 0; i < n.ChildCount(); i++ {
-			walkImports(n.Child(i))
-		}
-	}
-	walkImports(root)
-
-	var hasReturnInCallback func(n *gts.Node) bool
-	hasReturnInCallback = func(n *gts.Node) bool {
-		if n == nil {
-			return false
-		}
-		t := n.Type(l)
-		if t == "return_statement" && n.NamedChildCount() > 0 {
-			return true
-		}
-		if funcNodeTypes[t] {
-			return false
-		}
-		for i := 0; i < n.ChildCount(); i++ {
-			if hasReturnInCallback(n.Child(i)) {
-				return true
-			}
-		}
-		return false
-	}
-
-	var findLeakSignal func(n *gts.Node) string
-	findLeakSignal = func(n *gts.Node) string {
-		if n == nil {
-			return ""
-		}
-		t := n.Type(l)
-		if t == "call_expression" || t == "new_expression" {
-			fn := n.ChildByFieldName("function", l)
-			if fn == nil {
-				fn = n.ChildByFieldName("constructor", l)
-			}
-			if fn != nil {
-				txt := fn.Text(src)
-				if idx := strings.LastIndex(txt, "."); idx >= 0 {
-					txt = txt[idx+1:]
-				}
-				if hardEffectLeakSignals[txt] {
-					return txt
-				}
-			}
-		}
-		for i := 0; i < n.ChildCount(); i++ {
-			if s := findLeakSignal(n.Child(i)); s != "" {
-				return s
-			}
-		}
-		return ""
-	}
-
-	// Pass 2: branches, functions, hooks, dynamic imports, AST probes
-	var walk func(n *gts.Node)
-	walk = func(n *gts.Node) {
-		if n == nil {
-			return
-		}
-		t := n.Type(l)
-		if branchNodeTypes[t] {
-			ir.Branches++
-		}
-		if t == "predefined_type" && n.Text(src) == "any" {
-			anyTypeCount++
-		}
-		if funcNodeTypes[t] {
-			startLn, endLn := int(n.StartPoint().Row)+1, int(n.EndPoint().Row)+1
-			name := inferFuncName(n, l, src)
-			idx, before := len(ir.Functions), ir.Branches
-			ir.Functions = append(ir.Functions, lang.FuncInfo{Name: name, DisplayName: name, Line: startLn, EndLine: endLn, LOC: endLn - startLn + 1})
-			defer func() { ir.Functions[idx].Branches = ir.Branches - before }()
-		}
-		if t == "call_expression" {
-			fn := n.ChildByFieldName("function", l)
-			if fn != nil {
-				if fn.Type(l) == "import" {
-					args := n.ChildByFieldName("arguments", l)
-					if args != nil && args.NamedChildCount() > 0 {
-						arg0 := args.NamedChild(0)
-						if arg0.Type(l) == "string" {
-							addImport(unquote(arg0.Text(src)), true, n)
-						}
-					}
-				} else {
-					short := fn.Text(src)
-					if idx := strings.LastIndex(short, "."); idx >= 0 {
-						short = short[idx+1:]
-					}
-					if isTest && (fn.Text(src) == "it" || fn.Text(src) == "test" || fn.Text(src) == "it.only" || fn.Text(src) == "test.only") {
-						ir.TestCases++
-					}
-					if isVueFile {
-						switch short {
-						case "onUnmounted", "onBeforeUnmount", "onScopeDispose",
-							"removeEventListener", "clearInterval", "disconnect", "unsubscribe":
-							hasVueCleanup = true
-						}
-					}
-					if kind, ok := hookAliases[short]; ok {
-						switch kind {
-						case "states":
-							ir.HookStates++
-						case "refs":
-							ir.HookRefs++
-						case "effects":
-							ir.HookEffects++
-							ln := int(n.StartPoint().Row) + 1
-							if !isTest && !lang.IsAllowedLine(allowed, ln) {
-								args := n.ChildByFieldName("arguments", l)
-								if args != nil && args.NamedChildCount() > 0 {
-									cb := args.NamedChild(0)
-									if cb.Type(l) == "arrow_function" || cb.Type(l) == "function_expression" {
-										body := cb.ChildByFieldName("body", l)
-										if body != nil && body.Type(l) == "statement_block" {
-											if sig := findLeakSignal(body); sig != "" && !hasReturnInCallback(body) {
-												ir.Findings = append(ir.Findings, lang.Finding{
-													Rule:     "react/effect-no-cleanup",
-													Severity: lang.SeverityHard,
-													Lang:     langTag,
-													File:     relPath,
-													Line:     ln,
-													Symbol:   "useEffect",
-													Detail:   fmt.Sprintf("useEffect 注册了 %s 但缺少清理 return，存在监听/订阅泄漏风险", sig),
-												})
-											}
-										}
-									}
-								}
-							}
-						}
-					} else if isVueFile {
-						if vkind, ok := vueHookKinds[short]; ok {
-							switch vkind {
-							case "vue-state":
-								ir.HookStates++
-							case "vue-effect":
-								ir.HookEffects++
-							case "vue-mounted":
-								ir.HookEffects++
-								ln := int(n.StartPoint().Row) + 1
-								if !isTest && !lang.IsAllowedLine(allowed, ln) {
-									args := n.ChildByFieldName("arguments", l)
-									if args != nil && args.NamedChildCount() > 0 {
-										cb := args.NamedChild(0)
-										if cb.Type(l) == "arrow_function" || cb.Type(l) == "function_expression" {
-											body := cb.ChildByFieldName("body", l)
-											if body != nil && body.Type(l) == "statement_block" {
-												if sig := findLeakSignal(body); sig != "" {
-													vueLeakCands = append(vueLeakCands, vueLeakCand{ln: ln, symbol: short, sig: sig})
-												}
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		for i := 0; i < n.ChildCount(); i++ {
-			walk(n.Child(i))
-		}
-	}
-	walk(root)
-
-	if isTest {
-		return ir
-	}
-	if !hasVueCleanup {
-		for _, c := range vueLeakCands {
-			ir.Findings = append(ir.Findings, lang.Finding{
-				Rule:     "vue/lifecycle-no-cleanup",
-				Severity: lang.SeverityHard,
-				Lang:     langTag,
-				File:     relPath,
-				Line:     c.ln,
-				Symbol:   c.symbol,
-				Detail:   fmt.Sprintf("%s 注册了 %s 但同文件未见 onUnmounted/清理调用，存在监听/订阅泄漏风险", c.symbol, c.sig),
-			})
-		}
-	}
-	if totalStates := ir.HookStates + ir.HookRefs; totalStates >= 25 {
-		if isVueFile {
-			ir.Findings = append(ir.Findings, lang.Finding{
-				Rule:     "vue/state-overload",
-				Severity: lang.SeverityWarn,
-				Lang:     langTag,
-				File:     relPath,
-				Line:     1,
-				Symbol:   path.Base(relPath),
-				Detail:   fmt.Sprintf("Vue 组件/Composable 含 %d 个响应式状态（ref/reactive/computed），建议拆子组件或 composable", totalStates),
-			})
-		} else {
-			ir.Findings = append(ir.Findings, lang.Finding{
-				Rule:     "react/state-overload",
-				Severity: lang.SeverityWarn,
-				Lang:     langTag,
-				File:     relPath,
-				Line:     1,
-				Symbol:   path.Base(relPath),
-				Detail:   fmt.Sprintf("组件/Hook 含 %d 个状态钩子（%d useState + %d useRef），建议拆子组件或自定义 Hook", totalStates, ir.HookStates, ir.HookRefs),
-			})
-		}
-	}
-	if starExports >= 3 && !lang.IsAllowedLine(allowed, 1) {
-		ir.Findings = append(ir.Findings, lang.Finding{
-			Rule:     "ts/barrel-star-reexport",
-			Severity: lang.SeverityWarn,
-			Lang:     langTag,
-			File:     relPath,
-			Line:     1,
-			Symbol:   path.Base(relPath),
-			Detail:   fmt.Sprintf("桶文件包含 %d 条 export * 再导出，易引入循环依赖与 Tree-shaking 退化", starExports),
-		})
-	}
-	if anyTypeCount >= 6 {
-		ir.Findings = append(ir.Findings, lang.Finding{
-			Rule:     "ts/explicit-any-cluster",
-			Severity: lang.SeverityInfo,
-			Lang:     langTag,
-			File:     relPath,
-			Line:     1,
-			Symbol:   path.Base(relPath),
-			Detail:   fmt.Sprintf("单文件含 %d 处显式 any 类型，类型护栏退化", anyTypeCount),
-		})
-	}
-
 	return ir
 }

@@ -46,6 +46,26 @@ func ShouldIgnorePath(relPath string) bool {
 	return false
 }
 
+var extLangMap = map[string]string{
+	".go":    "go",
+	".ts":    "ts",
+	".mts":   "ts",
+	".cts":   "ts",
+	".tsx":   "tsx",
+	".js":    "js",
+	".mjs":   "js",
+	".cjs":   "js",
+	".jsx":   "jsx",
+	".vue":   "vue",
+	".ets":   "ets",
+	".java":  "java",
+	".py":    "python",
+	".rs":    "rust",
+	".swift": "swift",
+}
+
+var ignoredFileSuffixes = []string{".d.ts", ".d.mts", ".d.cts", ".min.js", ".bundle.js"}
+
 // DetectLanguage returns canonical language id ("go"|"ts"|"tsx"|"js"|"jsx"|"vue"|"ets"|"java"|"python"|"rust"|"swift") or "".
 func DetectLanguage(relPath string) string {
 	norm := strings.ReplaceAll(relPath, "\\", "/")
@@ -53,38 +73,12 @@ func DetectLanguage(relPath string) string {
 		return ""
 	}
 	low := strings.ToLower(norm)
-	switch strings.ToLower(path.Ext(norm)) {
-	case ".go":
-		return "go"
-	case ".ts", ".mts", ".cts":
-		if strings.HasSuffix(low, ".d.ts") || strings.HasSuffix(low, ".d.mts") || strings.HasSuffix(low, ".d.cts") {
+	for _, suf := range ignoredFileSuffixes {
+		if strings.HasSuffix(low, suf) {
 			return ""
 		}
-		return "ts"
-	case ".tsx":
-		return "tsx"
-	case ".js", ".mjs", ".cjs":
-		if strings.HasSuffix(low, ".min.js") || strings.HasSuffix(low, ".bundle.js") {
-			return ""
-		}
-		return "js"
-	case ".jsx":
-		return "jsx"
-	case ".vue":
-		return "vue"
-	case ".ets":
-		return "ets"
-	case ".java":
-		return "java"
-	case ".py":
-		return "python"
-	case ".rs":
-		return "rust"
-	case ".swift":
-		return "swift"
-	default:
-		return ""
 	}
+	return extLangMap[strings.ToLower(path.Ext(norm))]
 }
 
 func IsTestFile(relPath string) bool {
@@ -114,38 +108,26 @@ func IsTestFile(relPath string) bool {
 	return false
 }
 
+var langAnalyzers = map[string]func(string, []byte, bool) lang.FileIR{
+	"go":     golang.Analyze,
+	"ts":     func(p string, s []byte, t bool) lang.FileIR { return tsreact.Analyze(p, s, false, t) },
+	"tsx":    func(p string, s []byte, t bool) lang.FileIR { return tsreact.Analyze(p, s, true, t) },
+	"js":     func(p string, s []byte, t bool) lang.FileIR { return tsreact.AnalyzeWithTag(p, s, "js", false, t) },
+	"jsx":    func(p string, s []byte, t bool) lang.FileIR { return tsreact.AnalyzeWithTag(p, s, "jsx", true, t) },
+	"vue":    tsreact.AnalyzeVue,
+	"ets":    func(p string, s []byte, t bool) lang.FileIR { return tsreact.AnalyzeWithTag(p, s, "ets", false, t) },
+	"java":   java.Analyze,
+	"python": python.Analyze,
+	"rust":   rust.Analyze,
+	"swift":  swift.Analyze,
+}
+
 // Analyze dispatches a source file to the registered AST analyzer.
 func Analyze(relPath string, src []byte) (lang.FileIR, bool) {
 	norm := strings.ReplaceAll(relPath, "\\", "/")
-	l := DetectLanguage(norm)
-	if l == "" {
+	fn := langAnalyzers[DetectLanguage(norm)]
+	if fn == nil {
 		return lang.FileIR{}, false
 	}
-	isTest := IsTestFile(norm)
-	switch l {
-	case "go":
-		return golang.Analyze(norm, src, isTest), true
-	case "ts":
-		return tsreact.Analyze(norm, src, false, isTest), true
-	case "tsx":
-		return tsreact.Analyze(norm, src, true, isTest), true
-	case "js":
-		return tsreact.AnalyzeWithTag(norm, src, "js", false, isTest), true
-	case "jsx":
-		return tsreact.AnalyzeWithTag(norm, src, "jsx", true, isTest), true
-	case "vue":
-		return tsreact.AnalyzeVue(norm, src, isTest), true
-	case "ets":
-		return tsreact.AnalyzeWithTag(norm, src, "ets", false, isTest), true
-	case "java":
-		return java.Analyze(norm, src, isTest), true
-	case "python":
-		return python.Analyze(norm, src, isTest), true
-	case "rust":
-		return rust.Analyze(norm, src, isTest), true
-	case "swift":
-		return swift.Analyze(norm, src, isTest), true
-	default:
-		return lang.FileIR{}, false
-	}
+	return fn(norm, src, IsTestFile(norm)), true
 }

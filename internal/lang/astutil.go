@@ -58,3 +58,14 @@ func CountSubBranches(n *gts.Node, l *gts.Language, branchNodes map[string]bool)
 	}
 	return c
 }
+
+// FieldText returns trimmed text of a named child field, or "" if absent.
+func FieldText(n *gts.Node, l *gts.Language, field string, src []byte) string {
+	if n == nil {
+		return ""
+	}
+	if ch := n.ChildByFieldName(field, l); ch != nil {
+		return strings.TrimSpace(ch.Text(src))
+	}
+	return ""
+}

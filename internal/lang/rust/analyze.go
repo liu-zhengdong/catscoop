@@ -69,10 +69,8 @@ func (w *rustWalker) walk(n *gts.Node, curType string, inTestMod bool) {
 		w.inspectStruct(n, inTestMod)
 		return
 	case "enum_item", "trait_item":
-		if !inTestMod {
-			if nn := n.ChildByFieldName("name", w.l); nn != nil {
-				w.ir.TopSymbols = append(w.ir.TopSymbols, nn.Text(w.src))
-			}
+		if name := lang.FieldText(n, w.l, "name", w.src); !inTestMod && name != "" {
+			w.ir.TopSymbols = append(w.ir.TopSymbols, name)
 		}
 	case "impl_item":
 		implType := extractImplType(n, w.l, w.src)
@@ -158,10 +156,7 @@ func extractRouteAttr(attrs []string, fnName string) string {
 }
 
 func (w *rustWalker) inspectFunction(n *gts.Node, curType string, inTestMod bool, attrs []string) {
-	fnName := ""
-	if nn := n.ChildByFieldName("name", w.l); nn != nil {
-		fnName = nn.Text(w.src)
-	}
+	fnName := lang.FieldText(n, w.l, "name", w.src)
 	isTestFn := w.isTest || inTestMod || hasTestAttr(attrs)
 	if hasTestAttr(attrs) {
 		w.ir.TestCases++
@@ -194,9 +189,8 @@ func (w *rustWalker) inspectStruct(n *gts.Node, inTestMod bool) {
 	if inTestMod {
 		return
 	}
-	name := ""
-	if nn := n.ChildByFieldName("name", w.l); nn != nil {
-		name = nn.Text(w.src)
+	name := lang.FieldText(n, w.l, "name", w.src)
+	if name != "" {
 		w.ir.TopSymbols = append(w.ir.TopSymbols, name)
 	}
 	body := n.ChildByFieldName("body", w.l)
@@ -229,11 +223,7 @@ func (w *rustWalker) inspectStruct(n *gts.Node, inTestMod bool) {
 }
 
 func (w *rustWalker) inspectMacro(n *gts.Node, curType string) {
-	mac := n.ChildByFieldName("macro", w.l)
-	if mac == nil {
-		return
-	}
-	name := strings.TrimSpace(mac.Text(w.src))
+	name := lang.FieldText(n, w.l, "macro", w.src)
 	if name != "todo" && name != "unimplemented" {
 		return
 	}

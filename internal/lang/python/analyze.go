@@ -110,17 +110,14 @@ func (w *pyWalker) collectImportStmt(n *gts.Node) {
 	ln := int(n.StartPoint().Row) + 1
 	for i := 0; i < n.NamedChildCount(); i++ {
 		ch := n.NamedChild(i)
-		switch ch.Type(w.l) {
-		case "dotted_name":
-			if spec := strings.TrimSpace(ch.Text(w.src)); spec != "" {
-				w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: spec, Runtime: true})
-			}
-		case "aliased_import":
-			if name := ch.ChildByFieldName("name", w.l); name != nil {
-				if spec := strings.TrimSpace(name.Text(w.src)); spec != "" {
-					w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: spec, Runtime: true})
-				}
-			}
+		spec := ""
+		if ch.Type(w.l) == "dotted_name" {
+			spec = strings.TrimSpace(ch.Text(w.src))
+		} else if ch.Type(w.l) == "aliased_import" {
+			spec = lang.FieldText(ch, w.l, "name", w.src)
+		}
+		if spec != "" {
+			w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: spec, Runtime: true})
 		}
 	}
 }
@@ -160,9 +157,8 @@ func (w *pyWalker) collectImportFromStmt(n *gts.Node) {
 }
 
 func (w *pyWalker) walkClass(n *gts.Node) {
-	clsName := ""
-	if nn := n.ChildByFieldName("name", w.l); nn != nil {
-		clsName = nn.Text(w.src)
+	clsName := lang.FieldText(n, w.l, "name", w.src)
+	if clsName != "" {
 		w.ir.TopSymbols = append(w.ir.TopSymbols, clsName)
 	}
 	if body := n.ChildByFieldName("body", w.l); body != nil {
@@ -232,10 +228,7 @@ func collectSelfAttrs(n *gts.Node, l *gts.Language, src []byte, seen map[string]
 }
 
 func (w *pyWalker) inspectFunction(n *gts.Node, curClass string, decorators []*gts.Node) {
-	fnName := ""
-	if nn := n.ChildByFieldName("name", w.l); nn != nil {
-		fnName = nn.Text(w.src)
-	}
+	fnName := lang.FieldText(n, w.l, "name", w.src)
 	if curClass == "" && fnName != "" && !strings.HasPrefix(fnName, "_") {
 		w.ir.TopSymbols = append(w.ir.TopSymbols, fnName)
 	}

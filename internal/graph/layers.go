@@ -133,54 +133,61 @@ func longestDAGChain(edges [][2]string) []string {
 	return longest
 }
 
-func isAssemblyMod(mod, l string) bool {
-	low := strings.ToLower(mod)
-	switch l {
-	case "go":
-		return strings.HasPrefix(low, "cmd/") || low == "internal/server" || strings.HasSuffix(low, "/server") || low == "root"
-	case "ts":
-		return low == "web/src" || low == "src" || strings.HasSuffix(low, "/app") || strings.HasSuffix(low, "/pages")
-	case "java":
-		return strings.Contains(low, ".controller") || strings.HasSuffix(low, ".web") || strings.HasSuffix(low, ".api")
-	case "python":
-		return low == "root" || strings.HasSuffix(low, "/cli") || strings.HasSuffix(low, "/api") || strings.HasSuffix(low, "/server")
-	case "rust":
-		return low == "src" || strings.HasSuffix(low, "/src") || strings.HasPrefix(low, "cmd/")
-	case "swift":
-		return low == "app" || strings.HasSuffix(low, "/app")
+var (
+	assemblySuffixes = map[string][]string{
+		"go":     {"/server"},
+		"ts":     {"/app", "/pages"},
+		"java":   {".web", ".api"},
+		"python": {"/cli", "/api", "/server"},
+		"rust":   {"/src"},
+		"swift":  {"/app"},
+	}
+	assemblyExacts = map[string]map[string]bool{
+		"go":     {"internal/server": true, "root": true},
+		"ts":     {"web/src": true, "src": true},
+		"python": {"root": true},
+		"rust":   {"src": true},
+		"swift":  {"app": true},
+	}
+	foundationSuffixes = map[string][]string{
+		"go":     {"/store", "/runtime", "/procutil", "/sqliteutil", "/applog", "/i18n", "/util", "/common", "/pkg", "/lang", "/graph"},
+		"ts":     {"/lib", "/ui", "/components/ui", "/utils", "/types", "/styles"},
+		"python": {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
+		"rust":   {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
+		"swift":  {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
+	}
+	javaFoundationTokens = []string{".model", ".entity", ".domain", ".common", ".util", ".config", ".mapper", ".dao", ".repository", ".dto", ".vo"}
+)
+
+func hasAnySuffix(s string, suffixes []string) bool {
+	for _, suf := range suffixes {
+		if strings.HasSuffix(s, suf) || s == strings.TrimPrefix(suf, "/") {
+			return true
+		}
 	}
 	return false
 }
 
+func isAssemblyMod(mod, l string) bool {
+	low := strings.ToLower(mod)
+	if assemblyExacts[l][low] || hasAnySuffix(low, assemblySuffixes[l]) {
+		return true
+	}
+	return ((l == "go" || l == "rust") && strings.HasPrefix(low, "cmd/")) ||
+		(l == "java" && strings.Contains(low, ".controller"))
+}
+
 func isFoundationMod(mod, l string) bool {
 	low := strings.ToLower(mod)
-	switch l {
-	case "go":
-		for _, suf := range []string{"/store", "/runtime", "/procutil", "/sqliteutil", "/applog", "/i18n", "/util", "/common", "/pkg", "/lang", "/graph"} {
-			if strings.HasSuffix(low, suf) {
-				return true
-			}
-		}
-	case "ts":
-		for _, suf := range []string{"/lib", "/ui", "/components/ui", "/utils", "/types", "/styles"} {
-			if strings.HasSuffix(low, suf) {
-				return true
-			}
-		}
-	case "java":
-		for _, tok := range []string{".model", ".entity", ".domain", ".common", ".util", ".config", ".mapper", ".dao", ".repository", ".dto", ".vo"} {
+	if l == "java" {
+		for _, tok := range javaFoundationTokens {
 			if strings.Contains(low, tok) {
 				return true
 			}
 		}
-	case "python", "rust", "swift":
-		for _, suf := range []string{"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"} {
-			if low == strings.TrimPrefix(suf, "/") || strings.HasSuffix(low, suf) {
-				return true
-			}
-		}
+		return false
 	}
-	return false
+	return hasAnySuffix(low, foundationSuffixes[l])
 }
 
 // TopologyConfig lets repositories declare shared foundation/assembly modules in .catscoop.json.
