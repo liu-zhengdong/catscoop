@@ -64,7 +64,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 	ir.Package = file.Name.Name
 
 	allowed := lang.AllowLines(src)
-	imports, aliases := collectImports(file)
+	imports, aliases := collectImports(file, fset)
 	ir.Imports = imports
 	lineOf := func(p token.Pos) int { return fset.PositionFor(p, false).Line }
 
@@ -85,11 +85,10 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 				Detail:   "可并行测试缺少 t.Parallel()（或补 // serial: <原因>）",
 			})
 		}
-		return ir
+	} else {
+		ir.TopSymbols, ir.RefSymbols = collectFileSymbols(file)
+		ir.Routes, ir.Tables = extractRoutesAndTables(file)
 	}
-
-	ir.TopSymbols, ir.RefSymbols = collectFileSymbols(file)
-	ir.Routes, ir.Tables = extractRoutesAndTables(file)
 	pkgInitLits := collectPkgInitFuncLits(file)
 
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -118,29 +117,30 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 		if body == nil {
 			return false
 		}
-		ir.Findings = append(ir.Findings, scanFuncPerf(relPath, display, n, body, results, aliases, allowed, isPkgInit, lineOf)...)
+		if !isTest {
+			ir.Findings = append(ir.Findings, scanFuncPerf(relPath, display, n, body, results, aliases, allowed, isPkgInit, lineOf)...)
+		}
 		startLn, endLn := lineOf(n.Pos()), lineOf(body.End())
 		fnLOC := endLn - startLn + 1
-		if fnLOC >= lang.MinTrackedFuncLOC {
-			br := 0
-			ast.Inspect(body, func(stmt ast.Node) bool {
-				switch stmt.(type) {
-				case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.SwitchStmt, *ast.TypeSwitchStmt:
-					br++
-				}
-				return true
-			})
-			ir.Functions = append(ir.Functions, lang.FuncInfo{
-				Name: name, DisplayName: display, Line: startLn, EndLine: endLn, LOC: fnLOC, Branches: br,
-			})
-		}
+
+		br := 0
+		ast.Inspect(body, func(stmt ast.Node) bool {
+			switch stmt.(type) {
+			case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.SwitchStmt, *ast.TypeSwitchStmt:
+				br++
+			}
+			return true
+		})
+		ir.Functions = append(ir.Functions, lang.FuncInfo{
+			Name: name, DisplayName: display, Line: startLn, EndLine: endLn, LOC: fnLOC, Branches: br,
+		})
 		return true
 	})
 
 	return ir
 }
 
-func collectImports(file *ast.File) ([]lang.ImportRef, importAliases) {
+func collectImports(file *ast.File, fset *token.FileSet) ([]lang.ImportRef, importAliases) {
 	var refs []lang.ImportRef
 	seen := map[string]bool{}
 	aliases := importAliases{
@@ -155,7 +155,7 @@ func collectImports(file *ast.File) ([]lang.ImportRef, importAliases) {
 		}
 		if !seen[impPath] {
 			seen[impPath] = true
-			refs = append(refs, lang.ImportRef{Spec: impPath, Runtime: true})
+			refs = append(refs, lang.ImportRef{Spec: impPath, Runtime: true, Line: fset.PositionFor(spec.Path.Pos(), false).Line})
 		}
 		name := path.Base(impPath)
 		if spec.Name != nil {

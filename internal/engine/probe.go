@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -79,10 +81,18 @@ func DetectStage(forceCI, forceLocal bool) string {
 
 // RunProbes executes matching probes in rootDir (mode: "check"|"scan"|"all", stage: "local"|"ci"|"all").
 func RunProbes(rootDir string, spec *RepoSpec, mode, stage string) (*ProbeRunResult, error) {
-	return runProbesInternal(rootDir, spec, mode, stage, nil, true)
+	return runProbesInternal(rootDir, spec, mode, stage, nil, allProbes)
 }
 
-func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan *WorkspaceScan, includeIR bool) (*ProbeRunResult, error) {
+type probeSelection int
+
+const (
+	allProbes probeSelection = iota
+	irOnly
+	externalOnly
+)
+
+func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan *WorkspaceScan, selection probeSelection) (*ProbeRunResult, error) {
 	if stage == "" {
 		stage = DetectStage(false, false)
 	}
@@ -96,8 +106,7 @@ func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan 
 	}
 
 	var cachedIRJSON []byte
-	var cachedEdgesBiz, cachedEdgesAll []graph.FileImportEdge
-	hasBizEdges, hasAllEdges := false, false
+	var edges []graph.FileImportEdge
 	ensureScan := func() (*WorkspaceScan, error) {
 		if scan != nil {
 			return scan, nil
@@ -133,27 +142,8 @@ func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan 
 		cachedIRJSON = b
 		return cachedIRJSON, nil
 	}
-	getEdges := func(includeTests bool) ([]graph.FileImportEdge, error) {
-		sc, err := ensureScan()
-		if err != nil {
-			return nil, err
-		}
-		if includeTests {
-			if !hasAllEdges {
-				cachedEdgesAll = graph.CollectFileImportEdges(sc.Files, true)
-				hasAllEdges = true
-			}
-			return cachedEdgesAll, nil
-		}
-		if !hasBizEdges {
-			cachedEdgesBiz = graph.CollectFileImportEdges(sc.Files, false)
-			hasBizEdges = true
-		}
-		return cachedEdgesBiz, nil
-	}
-
 	for _, p := range spec.Probes {
-		if !includeIR && IsIRProbeKind(p.Kind) {
+		if (selection == externalOnly && IsIRProbeKind(p.Kind)) || (selection == irOnly && !IsIRProbeKind(p.Kind)) {
 			continue
 		}
 		if mode != "" && mode != "all" && p.RunOn != "both" && p.RunOn != mode {
@@ -180,18 +170,18 @@ func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan 
 		var err error
 
 		switch p.Kind {
-		case "ir_query":
-			sc, scErr := ensureScan()
-			if scErr != nil {
-				err = scErr
-			} else {
-				out, err = evalIRQueryProbe(sc.Files, sc.OuterTopology, p)
+		case "ir_query", "dep_guard":
+			var sc *WorkspaceScan
+			sc, err = ensureScan()
+			if err != nil {
+				break
 			}
-		case "dep_guard":
-			edges, eErr := getEdges(p.Scope != "biz")
-			if eErr != nil {
-				err = eErr
+			if p.Kind == "ir_query" {
+				out, err = evalIRQueryProbe(sc.Files, sc.OuterTopology, p)
 			} else {
+				if edges == nil {
+					edges = graph.CollectFileImportEdges(sc.Files)
+				}
 				out = evalDepGuardProbe(edges, p)
 			}
 		case "glob_size":
@@ -224,7 +214,9 @@ func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan 
 			res.Runs = append(res.Runs, summary)
 			continue
 		}
-		mergeProbeOutput(res, p, out)
+		if err := mergeProbeOutput(res, p, out); err != nil {
+			return res, err
+		}
 		summary.Metrics = out.Metrics
 		summary.FindingCount = len(out.Findings)
 		for _, m := range out.Items {
@@ -235,50 +227,27 @@ func runProbesInternal(rootDir string, spec *RepoSpec, mode, stage string, scan 
 	return res, nil
 }
 
-func mergeProbeOutput(res *ProbeRunResult, p ProbeSpec, out *ProbeOutput) {
-	if out == nil {
-		return
-	}
-	if res.Metrics == nil {
-		res.Metrics = map[string]float64{}
-	}
-	if res.Items == nil {
-		res.Items = map[string]map[string]float64{}
+func mergeProbeOutput(res *ProbeRunResult, p ProbeSpec, out *ProbeOutput) error {
+	// Items-only probes expose their maximum as a chart point.
+	for k, entities := range out.Items {
+		if _, ok := out.Metrics[k]; !ok {
+			var peak float64
+			first := true
+			for _, v := range entities {
+				if first || v > peak {
+					peak, first = v, false
+				}
+			}
+			out.Metrics[k] = peak
+		}
 	}
 	for k, v := range out.Metrics {
+		if _, exists := res.Metrics[k]; exists {
+			return fmt.Errorf("探针 %s 重复产出指标 %q", p.ID, k)
+		}
 		res.Metrics[k] = v
 	}
-	for mk, entMap := range out.Items {
-		if entMap == nil {
-			continue
-		}
-		dst := res.Items[mk]
-		if dst == nil {
-			dst = make(map[string]float64, len(entMap))
-			res.Items[mk] = dst
-		}
-		var maxV float64
-		first := true
-		for ek, ev := range entMap {
-			dst[ek] = ev
-			if first || ev > maxV {
-				maxV = ev
-				first = false
-			}
-		}
-		// Ensure an items-only probe still produces a scalar series point for charts & summary.
-		if _, hasScalar := res.Metrics[mk]; !hasScalar {
-			val := 0.0
-			if !first {
-				val = math.Round(maxV*1000) / 1000
-			}
-			res.Metrics[mk] = val
-			if out.Metrics == nil {
-				out.Metrics = map[string]float64{}
-			}
-			out.Metrics[mk] = val
-		}
-	}
+	maps.Copy(res.Items, out.Items)
 	for _, f := range out.Findings {
 		if f.Rule == "" {
 			f.Rule = "probe/" + p.ID
@@ -291,6 +260,7 @@ func mergeProbeOutput(res *ProbeRunResult, p ProbeSpec, out *ProbeOutput) {
 		}
 		res.Findings = append(res.Findings, f)
 	}
+	return nil
 }
 
 var htmlEntryAssetRe = regexp.MustCompile(`(?:src|href)=["'](\.?/assets/[^"']+)["']`)
@@ -506,6 +476,13 @@ func matchSegs(pat, tgt []string) bool {
 	return len(tgt) == 0
 }
 
+func sameOutputShape(am map[string]float64, ai map[string]map[string]float64, af []lang.Finding, bm map[string]float64, bi map[string]map[string]float64, bf []lang.Finding) bool {
+	equalKeys := func(a, b map[string]float64) bool {
+		return maps.EqualFunc(a, b, func(float64, float64) bool { return true })
+	}
+	return equalKeys(am, bm) && maps.EqualFunc(ai, bi, equalKeys) && slices.Equal(af, bf)
+}
+
 func execCmdProbeRepeated(rootDir string, p ProbeSpec, stdinData []byte) (*ProbeOutput, bool, string, int, float64, error) {
 	repeat := p.Repeat
 	if repeat <= 1 {
@@ -514,7 +491,7 @@ func execCmdProbeRepeated(rootDir string, p ProbeSpec, stdinData []byte) (*Probe
 	}
 	metricSamples := map[string][]float64{}
 	itemSamples := map[string]map[string][]float64{}
-	var lastFindings []lang.Finding
+	var first *ProbeOutput
 
 	for i := 0; i < repeat; i++ {
 		out, skipped, reason, err := execCmdProbe(rootDir, p, stdinData)
@@ -523,6 +500,11 @@ func execCmdProbeRepeated(rootDir string, p ProbeSpec, stdinData []byte) (*Probe
 		}
 		if skipped {
 			return nil, true, reason, i + 1, 0, nil
+		}
+		if first == nil {
+			first = out
+		} else if !sameOutputShape(first.Metrics, first.Items, first.Findings, out.Metrics, out.Items, out.Findings) {
+			return nil, false, "", i + 1, 0, fmt.Errorf("第 %d 次采样的指标、实体集合或发现发生变化", i+1)
 		}
 		for k, v := range out.Metrics {
 			metricSamples[k] = append(metricSamples[k], v)
@@ -535,17 +517,16 @@ func execCmdProbeRepeated(rootDir string, p ProbeSpec, stdinData []byte) (*Probe
 				itemSamples[mk][ek] = append(itemSamples[mk][ek], ev)
 			}
 		}
-		lastFindings = out.Findings
 	}
 
 	agg := &ProbeOutput{
 		Metrics:  make(map[string]float64, len(metricSamples)),
-		Findings: lastFindings,
+		Findings: first.Findings,
 	}
 	maxSpread := 0.0
 	for k, vals := range metricSamples {
 		med := medianFloat(vals)
-		agg.Metrics[k] = math.Round(med*1000) / 1000
+		agg.Metrics[k] = med
 		if sp := sampleSpreadPct(vals, med); sp > maxSpread {
 			maxSpread = sp
 		}
@@ -556,7 +537,7 @@ func execCmdProbeRepeated(rootDir string, p ProbeSpec, stdinData []byte) (*Probe
 			agg.Items[mk] = make(map[string]float64, len(em))
 			for ek, vals := range em {
 				med := medianFloat(vals)
-				agg.Items[mk][ek] = math.Round(med*1000) / 1000
+				agg.Items[mk][ek] = med
 				if sp := sampleSpreadPct(vals, med); sp > maxSpread {
 					maxSpread = sp
 				}
@@ -598,7 +579,10 @@ func execCmdProbe(rootDir string, p ProbeSpec, stdinData []byte) (*ProbeOutput, 
 		cmdLine = strings.TrimSpace(p.CmdWin)
 	}
 	if cmdLine == "" {
-		return nil, true, "empty command", nil
+		if p.CmdWin != "" {
+			return nil, true, "仅配置了 Windows 命令", nil
+		}
+		return nil, false, "", fmt.Errorf("未配置当前平台可执行的命令")
 	}
 	timeout := time.Duration(p.TimeoutSec) * time.Second
 	if timeout <= 0 {
@@ -614,6 +598,7 @@ func execCmdProbe(rootDir string, p ProbeSpec, stdinData []byte) (*ProbeOutput, 
 		cmd = exec.CommandContext(ctx, "sh", "-c", cmdLine)
 	}
 	cmd.Dir = rootDir
+	cmd.WaitDelay = time.Second
 	if len(stdinData) > 0 {
 		cmd.Stdin = bytes.NewReader(stdinData)
 		cmd.Env = append(os.Environ(), "CATSCOOP_INPUT=ir", "CATSCOOP_ROOT="+rootDir)
@@ -634,103 +619,105 @@ func execCmdProbe(rootDir string, p ProbeSpec, stdinData []byte) (*ProbeOutput, 
 	}
 	raw := bytes.TrimSpace(stdout.Bytes())
 	if len(raw) == 0 {
-		return &ProbeOutput{}, false, "", nil
+		return nil, false, "", fmt.Errorf("探针没有输出 JSON")
 	}
-	var out ProbeOutput
-	if err := json.Unmarshal(raw, &out); err != nil {
+	var decoded struct {
+		Metrics  map[string]*float64            `json:"metrics"`
+		Items    map[string]map[string]*float64 `json:"items"`
+		Findings []lang.Finding                 `json:"findings"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
 		snippet := string(raw)
 		if len(snippet) > 160 {
 			snippet = snippet[:160]
 		}
 		return nil, false, "", fmt.Errorf("输出不是合法 JSON（期望 {\"metrics\":{...},\"items\":{...},\"findings\":[...]}）：%w · stdout=%q", err, snippet)
 	}
+	if decoded.Metrics == nil && decoded.Items == nil && decoded.Findings == nil {
+		return nil, false, "", fmt.Errorf("缺少 metrics、items 或 findings")
+	}
+	out := ProbeOutput{Metrics: map[string]float64{}, Items: map[string]map[string]float64{}, Findings: decoded.Findings}
+	for k, v := range decoded.Metrics {
+		if v == nil || strings.TrimSpace(k) == "" {
+			return nil, false, "", fmt.Errorf("无效指标 %q", k)
+		}
+		out.Metrics[k] = *v
+	}
+	for k, em := range decoded.Items {
+		if em == nil || strings.TrimSpace(k) == "" {
+			return nil, false, "", fmt.Errorf("无效实体集合 %q", k)
+		}
+		out.Items[k] = map[string]float64{}
+		for ent, v := range em {
+			if v == nil || strings.TrimSpace(ent) == "" {
+				return nil, false, "", fmt.Errorf("无效实体 %s[%s]", k, ent)
+			}
+			out.Items[k][ent] = *v
+		}
+	}
 	return &out, false, "", nil
 }
 
-// ApplyWorkspaceSpec loads .catscoop.json, evaluates pure in-memory IR probes (always),
-// optionally runs external probes (when runProbes is true), merges findings & items,
-// and evaluates derived formulas into scan.CustomMetrics.
+// ApplyWorkspaceSpec always evaluates applicable IR probes, including on judge's base ref.
 func ApplyWorkspaceSpec(scan *WorkspaceScan, runProbes bool, stage string) error {
 	spec, hasSpec, err := LoadRepoSpec(scan.RootDir)
 	if err != nil {
 		return err
 	}
-	scan.Spec = spec
-	scan.HasSpec = hasSpec
+	return applyLoadedSpec(scan, spec, hasSpec, runProbes, stage)
+}
+
+func applyLoadedSpec(scan *WorkspaceScan, spec *RepoSpec, hasSpec, runProbes bool, stage string) error {
+	scan.Spec, scan.HasSpec = spec, hasSpec
+	if _, err := orderedFormulas(spec.Metrics); err != nil {
+		return err
+	}
+	selection := irOnly
+	if runProbes {
+		selection = allProbes
+	}
+	pr, err := runProbesInternal(scan.RootDir, spec, "check", stage, scan, selection)
+	if err != nil {
+		return err
+	}
+	scan.ProbeRuns = pr.Runs
+	scan.CustomItems = pr.Items
 	if scan.CustomMetrics == nil {
 		scan.CustomMetrics = map[string]float64{}
 	}
-	if scan.CustomItems == nil {
-		scan.CustomItems = map[string]map[string]float64{}
+	for k, v := range pr.Metrics {
+		scan.CustomMetrics[k] = v
 	}
-	applyProbeResult := func(pr *ProbeRunResult) {
-		if pr == nil {
-			return
-		}
-		scan.ProbeRuns = append(scan.ProbeRuns, pr.Runs...)
-		for k, v := range pr.Metrics {
-			scan.CustomMetrics[k] = v
-		}
-		for mk, em := range pr.Items {
-			if em == nil {
-				continue
-			}
-			if scan.CustomItems[mk] == nil {
-				scan.CustomItems[mk] = make(map[string]float64, len(em))
-			}
-			for ek, ev := range em {
-				scan.CustomItems[mk][ek] = ev
-			}
-		}
-		if len(pr.Findings) > 0 {
-			scan.Findings = append(scan.Findings, pr.Findings...)
-			sortFindingsInPlace(scan.Findings)
-			hard, warn, info := CountFindingsBySeverity(scan.Findings)
-			scan.Metrics.HardFindings = hard
-			scan.Metrics.WarnFindings = warn
-			scan.Metrics.InfoFindings = info
+	if len(pr.Findings) > 0 {
+		scan.Findings = append(scan.Findings, pr.Findings...)
+		sortFindingsInPlace(scan.Findings)
+		scan.Metrics.HardFindings, scan.Metrics.WarnFindings, scan.Metrics.InfoFindings = CountFindingsBySeverity(scan.Findings)
+	}
+	for _, m := range spec.Metrics {
+		if m.Expr != "" {
+			delete(scan.CustomMetrics, m.Key)
 		}
 	}
-
-	// 1. Pure in-memory IR probes run unconditionally (so judge --against <ref> always compares them).
-	if len(spec.Probes) > 0 && len(scan.Files) > 0 {
-		applyProbeResult(EvalIRProbes(scan.Files, scan.OuterTopology, spec))
-	}
-
-	// 2. External/filesystem probes run only when requested.
-	if runProbes && len(spec.Probes) > 0 {
-		pr, err := runProbesInternal(scan.RootDir, spec, "check", stage, scan, false)
-		if err != nil {
-			return err
-		}
-		applyProbeResult(pr)
-	}
-
 	vars := BuiltinSnapshotMetricMap(scan.Metrics, scan.CustomMetrics)
-	for k, v := range EvalDerivedMetrics(vars, spec.Metrics) {
-		if _, exists := scan.CustomMetrics[k]; !exists {
-			scan.CustomMetrics[k] = v
-		}
-	}
+	maps.Copy(scan.CustomMetrics, EvalDerivedMetrics(vars, spec.Metrics))
 	return nil
 }
 
-func runScanHeadProbes(st *store.Store, repoID, absPath, headSHA string, headTS int64, scan *WorkspaceScan, findings *[]lang.Finding) {
-	spec, _, err := LoadRepoSpec(absPath)
-	if err != nil || spec == nil || len(spec.Probes) == 0 {
-		return
-	}
-	pr, err := runProbesInternal(absPath, spec, "scan", DetectStage(false, false), scan, false)
+func runScanHeadProbes(st *store.Store, repoID, absPath, headSHA string, headTS int64, scan *WorkspaceScan, findings *[]lang.Finding) error {
+	pr, err := runProbesInternal(absPath, scan.Spec, "scan", DetectStage(false, false), scan, externalOnly)
 	if err != nil {
-		return
+		return err
 	}
 	if len(pr.Metrics) > 0 {
-		_ = st.UpsertCustomMetrics(repoID, headSHA, headTS, pr.Metrics)
+		if err := st.UpsertCustomMetrics(repoID, headSHA, headTS, pr.Metrics); err != nil {
+			return err
+		}
 	}
 	if len(pr.Findings) > 0 {
 		*findings = append(*findings, pr.Findings...)
 		sortFindingsInPlace(*findings)
 	}
+	return nil
 }
 
 func sortFindingsInPlace(findings []lang.Finding) {

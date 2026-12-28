@@ -5,7 +5,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/liu-zhengdong/catscoop/internal/graph"
 	"github.com/liu-zhengdong/catscoop/internal/lang"
@@ -36,8 +35,8 @@ var IRQueryFields = []IRFieldInfo{
 	{Name: "testSkips", Level: "file", Desc: "跳过测试标记数"},
 	{Name: "findings", Level: "file", Desc: "文件内匹配的 AST 规则发现数（支持 rulePrefix/severity）"},
 	{Name: "files", Level: "file", Desc: "匹配文件计数（每文件为 1）"},
-	{Name: "funcLoc", Level: "func", Desc: "每个被追踪函数的行数（配合 min/max/count/p95）"},
-	{Name: "funcBranches", Level: "func", Desc: "每个被追踪函数的控制流分支数"},
+	{Name: "funcLoc", Level: "func", Desc: "每个函数的行数（含短函数）"},
+	{Name: "funcBranches", Level: "func", Desc: "每个函数的控制流分支数"},
 	{Name: "classFields", Level: "class", Desc: "每个类/实体的字段数"},
 	{Name: "modFanIn", Level: "module", Desc: "外层模块总入度"},
 	{Name: "modFanOut", Level: "module", Desc: "外层模块总出度"},
@@ -54,66 +53,6 @@ func isValidIRField(field string) bool {
 		}
 	}
 	return false
-}
-
-// EvalIRProbes evaluates all pure in-memory ir_query and dep_guard probes against FileIR & OuterTopology.
-// It touches neither disk nor subprocesses, so it runs identically in historical replay, check, and judge.
-func EvalIRProbes(files map[string]*lang.FileIR, outer graph.OuterTopology, spec *RepoSpec) *ProbeRunResult {
-	res := &ProbeRunResult{
-		Metrics: map[string]float64{},
-		Items:   map[string]map[string]float64{},
-	}
-	if spec == nil || len(spec.Probes) == 0 {
-		return res
-	}
-	var cachedEdgesBiz, cachedEdgesAll []graph.FileImportEdge
-	hasBizEdges, hasAllEdges := false, false
-	getEdges := func(includeTests bool) []graph.FileImportEdge {
-		if includeTests {
-			if !hasAllEdges {
-				cachedEdgesAll = graph.CollectFileImportEdges(files, true)
-				hasAllEdges = true
-			}
-			return cachedEdgesAll
-		}
-		if !hasBizEdges {
-			cachedEdgesBiz = graph.CollectFileImportEdges(files, false)
-			hasBizEdges = true
-		}
-		return cachedEdgesBiz
-	}
-
-	for _, p := range spec.Probes {
-		if !IsIRProbeKind(p.Kind) {
-			continue
-		}
-		t0 := time.Now()
-		var out *ProbeOutput
-		var err error
-		switch p.Kind {
-		case "ir_query":
-			out, err = evalIRQueryProbe(files, outer, p)
-		case "dep_guard":
-			out = evalDepGuardProbe(getEdges(p.Scope != "biz"), p)
-		}
-		summary := ProbeRunSummary{
-			ID:        p.ID,
-			Name:      p.Name,
-			Kind:      p.Kind,
-			Stage:     p.Stage,
-			ElapsedMs: float64(time.Since(t0).Microseconds()) / 1000.0,
-		}
-		if err != nil {
-			summary.Error = err.Error()
-			res.Runs = append(res.Runs, summary)
-			continue
-		}
-		summary.Metrics = out.Metrics
-		summary.FindingCount = len(out.Findings)
-		res.Runs = append(res.Runs, summary)
-		mergeProbeOutput(res, p, out)
-	}
-	return res
 }
 
 func evalIRQueryProbe(files map[string]*lang.FileIR, outer graph.OuterTopology, p ProbeSpec) (*ProbeOutput, error) {
@@ -230,12 +169,12 @@ func evalDepGuardProbe(edges []graph.FileImportEdge, p ProbeSpec) *ProbeOutput {
 		sev = lang.SeverityInfo
 	}
 
-	seen := map[string]bool{}
+	seen := map[[2]string]bool{}
 	var findings []lang.Finding
 	groupCounts := map[string]float64{}
 
 	for _, e := range edges {
-		if !matchLangFilter(p.Lang, e.Lang) {
+		if !matchFileScope(p.Scope, e.IsTest) || !matchLangFilter(p.Lang, e.Lang) {
 			continue
 		}
 		if len(p.Exclude) > 0 && matchAnyPattern(e.FromFile, p.Exclude) {
@@ -244,9 +183,7 @@ func evalDepGuardProbe(edges []graph.FileImportEdge, p ProbeSpec) *ProbeOutput {
 		if len(p.From) > 0 && !matchAnyPattern(e.FromFile, p.From) && !matchAnyPattern(e.FromMod, p.From) {
 			continue
 		}
-		if len(p.Forbid) == 0 {
-			continue
-		}
+
 		matchedTarget := ""
 		switch {
 		case e.ToFile != "" && matchAnyPattern(e.ToFile, p.Forbid):
@@ -258,7 +195,7 @@ func evalDepGuardProbe(edges []graph.FileImportEdge, p ProbeSpec) *ProbeOutput {
 		default:
 			continue
 		}
-		dedup := e.FromFile + "->" + matchedTarget
+		dedup := [2]string{e.FromFile, matchedTarget}
 		if seen[dedup] {
 			continue
 		}
@@ -268,7 +205,7 @@ func evalDepGuardProbe(edges []graph.FileImportEdge, p ProbeSpec) *ProbeOutput {
 			Severity: sev,
 			Lang:     e.Lang,
 			File:     e.FromFile,
-			Line:     1,
+			Line:     e.Line,
 			Symbol:   matchedTarget,
 			Detail:   fmt.Sprintf("禁止依赖 %s（来自 %s）", matchedTarget, e.FromMod),
 		})
@@ -296,7 +233,7 @@ func extractFileField(ir *lang.FileIR, field, rulePrefix, sev string) float64 {
 	case "bytes":
 		return float64(ir.Bytes)
 	case "kb":
-		return math.Round(float64(ir.Bytes)/1024.0*100) / 100
+		return float64(ir.Bytes) / 1024
 	case "branches":
 		return float64(ir.Branches)
 	case "imports":
@@ -378,16 +315,8 @@ func aggregateSamples(vals []float64, agg string) float64 {
 		}
 		out = sum / float64(len(vals))
 	case "p95":
-		cp := append([]float64(nil), vals...)
-		sort.Float64s(cp)
-		idx := int(math.Ceil(float64(len(cp))*0.95)) - 1
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= len(cp) {
-			idx = len(cp) - 1
-		}
-		out = cp[idx]
+		sort.Float64s(vals)
+		out = vals[int(math.Ceil(float64(len(vals))*0.95))-1]
 	default: // sum
 		for _, v := range vals {
 			out += v

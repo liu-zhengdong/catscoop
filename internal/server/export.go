@@ -41,7 +41,7 @@ func moduleFileSlug(mod string) string {
 }
 
 // overlayCommitMeta overlays persisted CI records, custom metrics, and live .catscoop.json formulas.
-func overlayCommitMeta(st *store.Store, repo store.RepoRecord, commits []store.CommitRow) (int, engine.RepoSpecSummary) {
+func overlayCommitMeta(st *store.Store, repo store.RepoRecord, commits []store.CommitRow, spec *engine.RepoSpec, hasSpec bool) (int, engine.RepoSpecSummary) {
 	ciMeasured := 0
 	if ciMap, err := st.ListCIRecords(repo.ID); err == nil && len(ciMap) > 0 {
 		for i := range commits {
@@ -69,17 +69,15 @@ func overlayCommitMeta(st *store.Store, repo store.RepoRecord, commits []store.C
 					commits[i].Metrics.Custom = make(map[string]float64, len(cm))
 				}
 				for k, v := range cm {
-					commits[i].Metrics.Custom[k] = v
+					if _, replayed := commits[i].Metrics.Custom[k]; !replayed {
+						commits[i].Metrics.Custom[k] = v
+					}
 				}
 			}
 		}
 	}
-	var specSummary engine.RepoSpecSummary
-	if spec, hasSpec, err := engine.LoadRepoSpec(repo.Path); err == nil && spec != nil {
-		engine.ApplySpecToCommits(commits, spec)
-		specSummary = spec.Summary(hasSpec)
-	}
-	return ciMeasured, specSummary
+	engine.ApplySpecToCommits(commits, spec)
+	return ciMeasured, spec.Summary(hasSpec)
 }
 
 // ExportStaticSite exports embedded webdist + sliced per-cabin/per-module static JSONs
@@ -201,7 +199,8 @@ func exportSingleRepo(
 	if err != nil {
 		return ExportRepoMeta{}, err
 	}
-	ciMeasured, specSummary := overlayCommitMeta(st, repo, allCommits)
+	spec, hasSpec, _ := engine.LoadRepoSpec(repo.Path)
+	ciMeasured, specSummary := overlayCommitMeta(st, repo, allCommits, spec, hasSpec)
 
 	snap, err := st.GetSnapshot(repo.ID)
 	if err != nil {

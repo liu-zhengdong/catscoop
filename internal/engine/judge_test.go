@@ -86,30 +86,7 @@ func TestEvaluateJudgeVerdictsAndAntiGaming(t *testing.T) {
 
 func TestJudgeWorkspaceEndToEndGitMemoryScan(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	runGitCmd := func(args ...string) {
-		t.Helper()
-		c := exec.Command("git", args...)
-		c.Dir = dir
-		c.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Tester", "GIT_AUTHOR_EMAIL=t@example.com",
-			"GIT_COMMITTER_NAME=Tester", "GIT_COMMITTER_EMAIL=t@example.com",
-		)
-		if out, err := c.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, string(out))
-		}
-	}
-	writeF := func(rel, content string) {
-		p := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	runGitCmd("init", "-b", "main")
+	dir, runGitCmd, writeF := newMetricRepo(t)
 	writeF("app.go", "package demo\nimport \"regexp\"\nfunc Run(xs []string) {\n\tfor _, x := range xs {\n\t\t_ = regexp.MustCompile(x)\n\t}\n}\n")
 	writeF("app_test.go", "package demo\nimport \"testing\"\nfunc TestRun(t *testing.T) { t.Parallel() }\n")
 	runGitCmd("add", ".")
@@ -181,4 +158,33 @@ func TestCollectTargetsPriorityOrdering(t *testing.T) {
 			t.Fatalf("target[%d].Kind = %q, want %q (all=%+v)", i, rep.Targets[i].Kind, wk, rep.Targets)
 		}
 	}
+}
+
+func newMetricRepo(t *testing.T) (string, func(...string), func(string, string)) {
+	t.Helper()
+	dir := t.TempDir()
+	runGitCmd := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		c.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=Tester", "GIT_COMMITTER_EMAIL=t@example.com",
+		)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	writeF := func(rel, content string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGitCmd("init", "-b", "main")
+	return dir, runGitCmd, writeF
 }

@@ -156,20 +156,18 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 		"useRef":    "refs",
 		"useEffect": "effects",
 	}
-	importMap := map[string]bool{} // spec -> isRuntime
-	var importOrder []string
-	addImport := func(spec string, runtime bool) {
+	importIndex := map[string]int{}
+	addImport := func(spec string, runtime bool, n *gts.Node) {
 		if spec == "" {
 			return
 		}
-		if prev, exists := importMap[spec]; !exists {
-			importOrder = append(importOrder, spec)
-			importMap[spec] = runtime
-		} else if runtime && !prev {
-			importMap[spec] = true
+		if idx, ok := importIndex[spec]; ok {
+			ir.Imports[idx].Runtime = ir.Imports[idx].Runtime || runtime
+			return
 		}
+		importIndex[spec] = len(ir.Imports)
+		ir.Imports = append(ir.Imports, lang.ImportRef{Spec: spec, Runtime: runtime, Line: int(n.StartPoint().Row) + 1})
 	}
-
 	starExports := 0
 	anyTypeCount := 0
 
@@ -226,7 +224,7 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 					}
 				}
 				// Side-effect import (`import "./foo"`) has only source named child.
-				addImport(spec, !isTypeOnly && (hasRuntime || n.NamedChildCount() == 1))
+				addImport(spec, !isTypeOnly && (hasRuntime || n.NamedChildCount() == 1), n)
 			}
 		case "export_statement":
 			srcN := n.ChildByFieldName("source", l)
@@ -246,7 +244,7 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 				if hasStar && !isTypeOnly {
 					starExports++
 				}
-				addImport(spec, !isTypeOnly)
+				addImport(spec, !isTypeOnly, n)
 			}
 		}
 		for i := 0; i < n.ChildCount(); i++ {
@@ -254,31 +252,6 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 		}
 	}
 	walkImports(root)
-
-	if isTest {
-		for _, spec := range importOrder {
-			ir.Imports = append(ir.Imports, lang.ImportRef{Spec: spec, Runtime: importMap[spec]})
-		}
-		var countTests func(n *gts.Node)
-		countTests = func(n *gts.Node) {
-			if n == nil {
-				return
-			}
-			if n.Type(l) == "call_expression" {
-				if fn := n.ChildByFieldName("function", l); fn != nil {
-					txt := fn.Text(src)
-					if txt == "it" || txt == "test" || txt == "it.only" || txt == "test.only" {
-						ir.TestCases++
-					}
-				}
-			}
-			for i := 0; i < n.ChildCount(); i++ {
-				countTests(n.Child(i))
-			}
-		}
-		countTests(root)
-		return ir
-	}
 
 	var hasReturnInCallback func(n *gts.Node) bool
 	hasReturnInCallback = func(n *gts.Node) bool {
@@ -329,21 +302,6 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 		return ""
 	}
 
-	var countSubBranches func(n *gts.Node) int
-	countSubBranches = func(n *gts.Node) int {
-		if n == nil {
-			return 0
-		}
-		c := 0
-		if branchNodeTypes[n.Type(l)] {
-			c = 1
-		}
-		for i := 0; i < n.ChildCount(); i++ {
-			c += countSubBranches(n.Child(i))
-		}
-		return c
-	}
-
 	// Pass 2: branches, functions, hooks, dynamic imports, AST probes
 	var walk func(n *gts.Node)
 	walk = func(n *gts.Node) {
@@ -358,16 +316,11 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 			anyTypeCount++
 		}
 		if funcNodeTypes[t] {
-			startLn := int(n.StartPoint().Row) + 1
-			endLn := int(n.EndPoint().Row) + 1
-			fnLOC := endLn - startLn + 1
-			if fnLOC >= lang.MinTrackedFuncLOC {
-				name := inferFuncName(n, l, src)
-				body := n.ChildByFieldName("body", l)
-				ir.Functions = append(ir.Functions, lang.FuncInfo{
-					Name: name, DisplayName: name, Line: startLn, EndLine: endLn, LOC: fnLOC, Branches: countSubBranches(body),
-				})
-			}
+			startLn, endLn := int(n.StartPoint().Row)+1, int(n.EndPoint().Row)+1
+			name := inferFuncName(n, l, src)
+			idx, before := len(ir.Functions), ir.Branches
+			ir.Functions = append(ir.Functions, lang.FuncInfo{Name: name, DisplayName: name, Line: startLn, EndLine: endLn, LOC: endLn - startLn + 1})
+			defer func() { ir.Functions[idx].Branches = ir.Branches - before }()
 		}
 		if t == "call_expression" {
 			fn := n.ChildByFieldName("function", l)
@@ -377,13 +330,16 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 					if args != nil && args.NamedChildCount() > 0 {
 						arg0 := args.NamedChild(0)
 						if arg0.Type(l) == "string" {
-							addImport(unquote(arg0.Text(src)), true)
+							addImport(unquote(arg0.Text(src)), true, n)
 						}
 					}
 				} else {
 					short := fn.Text(src)
 					if idx := strings.LastIndex(short, "."); idx >= 0 {
 						short = short[idx+1:]
+					}
+					if isTest && (fn.Text(src) == "it" || fn.Text(src) == "test" || fn.Text(src) == "it.only" || fn.Text(src) == "test.only") {
+						ir.TestCases++
 					}
 					if kind, ok := hookAliases[short]; ok {
 						switch kind {
@@ -394,7 +350,7 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 						case "effects":
 							ir.HookEffects++
 							ln := int(n.StartPoint().Row) + 1
-							if !lang.IsAllowedLine(allowed, ln) {
+							if !isTest && !lang.IsAllowedLine(allowed, ln) {
 								args := n.ChildByFieldName("arguments", l)
 								if args != nil && args.NamedChildCount() > 0 {
 									cb := args.NamedChild(0)
@@ -427,10 +383,9 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 	}
 	walk(root)
 
-	for _, spec := range importOrder {
-		ir.Imports = append(ir.Imports, lang.ImportRef{Spec: spec, Runtime: importMap[spec]})
+	if isTest {
+		return ir
 	}
-
 	if totalStates := ir.HookStates + ir.HookRefs; totalStates >= 25 {
 		ir.Findings = append(ir.Findings, lang.Finding{
 			Rule:     "react/state-overload",

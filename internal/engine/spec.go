@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -61,7 +63,7 @@ type ProbeSpec struct {
 	Exclude    []string `json:"exclude,omitempty"`    // Optional exclude glob patterns for ir_query | dep_guard
 	Lang       string   `json:"lang,omitempty"`       // Optional language filter for ir_query | dep_guard (go|ts|java)
 	Module     string   `json:"module,omitempty"`     // Optional module prefix filter for ir_query
-	Scope      string   `json:"scope,omitempty"`      // Optional file scope: biz (default) | test | all
+	Scope      string   `json:"scope,omitempty"`      // biz (default) | test (default for testCases/testSkips) | all
 	Field      string   `json:"field,omitempty"`      // Target IR/topology field for ir_query
 	Agg        string   `json:"agg,omitempty"`        // Aggregation for ir_query: sum (default) | count | max | avg | p95
 	GroupBy    string   `json:"groupBy,omitempty"`    // Optional entity breakdown for ir_query | dep_guard: file | module
@@ -168,17 +170,23 @@ func LoadRepoSpec(rootDir string) (*RepoSpec, bool, error) {
 		}
 	}
 
-	normalizeSpec(spec)
+	if err := normalizeSpec(spec); err != nil {
+		return nil, found, err
+	}
 	return spec, found, nil
 }
 
-func normalizeSpec(spec *RepoSpec) {
+func normalizeSpec(spec *RepoSpec) error {
 	if spec.Version <= 0 {
 		spec.Version = 1
 	}
 	for i := range spec.Metrics {
 		m := &spec.Metrics[i]
 		m.Key = strings.TrimSpace(m.Key)
+		m.Expr = strings.TrimSpace(m.Expr)
+		if m.RatchetBuffer < 0 || m.RatchetBufferPct < 0 {
+			return fmt.Errorf("指标 %s 容差不能为负", m.Key)
+		}
 		if m.Name == "" {
 			m.Name = m.Key
 		}
@@ -190,10 +198,13 @@ func normalizeSpec(spec *RepoSpec) {
 			m.Direction = "higher"
 		case "neutral", "none":
 			m.Direction = "neutral"
-		default:
+		case "", "lower", "down":
 			m.Direction = "lower"
+		default:
+			return fmt.Errorf("指标 %s 方向无效 %q", m.Key, m.Direction)
 		}
 	}
+	seen := map[string]bool{}
 	for i := range spec.Probes {
 		p := &spec.Probes[i]
 		p.ID = strings.TrimSpace(p.ID)
@@ -203,48 +214,12 @@ func normalizeSpec(spec *RepoSpec) {
 		if p.Name == "" {
 			p.Name = p.ID
 		}
-		switch strings.ToLower(strings.TrimSpace(p.Kind)) {
-		case "glob_size", "file_count", "web_entry_gzip", "ir_query", "dep_guard":
-			p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
-		default:
-			p.Kind = "cmd"
+		if seen[p.ID] {
+			return fmt.Errorf("探针 ID 重复 %q", p.ID)
 		}
-		p.Input = strings.ToLower(strings.TrimSpace(p.Input))
-		if p.Input != "ir" {
-			p.Input = ""
-		}
-		if p.Repeat < 1 {
-			p.Repeat = 1
-		} else if p.Repeat > 15 {
-			p.Repeat = 15
-		}
-		p.Lang = strings.ToLower(strings.TrimSpace(p.Lang))
-		if p.Lang == "tsx" {
-			p.Lang = "ts"
-		}
-		switch strings.ToLower(strings.TrimSpace(p.Scope)) {
-		case "test", "all":
-			p.Scope = strings.ToLower(strings.TrimSpace(p.Scope))
-		default:
-			p.Scope = "biz"
-		}
-		switch strings.ToLower(strings.TrimSpace(p.Agg)) {
-		case "count", "max", "avg", "p95":
-			p.Agg = strings.ToLower(strings.TrimSpace(p.Agg))
-		default:
-			p.Agg = "sum"
-		}
-		switch strings.ToLower(strings.TrimSpace(p.GroupBy)) {
-		case "file", "module":
-			p.GroupBy = strings.ToLower(strings.TrimSpace(p.GroupBy))
-		default:
-			p.GroupBy = ""
-		}
-		switch strings.ToLower(strings.TrimSpace(p.Severity)) {
-		case "hard", "warn", "info":
-			p.Severity = strings.ToLower(strings.TrimSpace(p.Severity))
-		default:
-			p.Severity = ""
+		seen[p.ID] = true
+		if err := normalizeProbe(p); err != nil {
+			return fmt.Errorf("探针 %s: %w", p.ID, err)
 		}
 		switch strings.ToLower(strings.TrimSpace(p.Unit)) {
 		case "bytes", "b":
@@ -256,18 +231,6 @@ func normalizeSpec(spec *RepoSpec) {
 		}
 		if p.TimeoutSec <= 0 {
 			p.TimeoutSec = 15
-		}
-		switch strings.ToLower(strings.TrimSpace(p.RunOn)) {
-		case "check", "scan":
-			p.RunOn = strings.ToLower(strings.TrimSpace(p.RunOn))
-		default:
-			p.RunOn = "both"
-		}
-		switch strings.ToLower(strings.TrimSpace(p.Stage)) {
-		case "local", "ci":
-			p.Stage = strings.ToLower(strings.TrimSpace(p.Stage))
-		default:
-			p.Stage = "both"
 		}
 	}
 	// Reserve built-in cabin IDs so declarative views never shadow core tabs.
@@ -284,6 +247,69 @@ func normalizeSpec(spec *RepoSpec) {
 		cleanViews = append(cleanViews, v)
 	}
 	spec.Views = cleanViews
+	return nil
+}
+
+var irAggs = []string{"sum", "count", "max", "avg", "p95"}
+
+func normalizeProbe(p *ProbeSpec) error {
+	p.Field = strings.TrimSpace(p.Field)
+	if p.Scope == "" && (p.Field == "testCases" || p.Field == "testSkips") {
+		p.Scope = "test"
+	}
+	for _, opt := range []struct {
+		key     string
+		val     *string
+		choices []string
+	}{
+		{"kind", &p.Kind, []string{"cmd", "glob_size", "file_count", "web_entry_gzip", "ir_query", "dep_guard"}},
+		{"input", &p.Input, []string{"", "ir"}},
+		{"lang", &p.Lang, []string{"", "all", "ts", "tsx", "java", "go"}},
+		{"scope", &p.Scope, []string{"biz", "all", "test"}},
+		{"agg", &p.Agg, irAggs},
+		{"groupBy", &p.GroupBy, []string{"", "file", "module"}},
+		{"severity", &p.Severity, []string{"", "hard", "warn", "info"}},
+		{"runOn", &p.RunOn, []string{"both", "check", "scan"}},
+		{"stage", &p.Stage, []string{"both", "local", "ci"}},
+	} {
+		v := strings.ToLower(strings.TrimSpace(*opt.val))
+		if v == "" {
+			v = opt.choices[0]
+		}
+		if !slices.Contains(opt.choices, v) {
+			return fmt.Errorf("不支持 %s=%q", opt.key, v)
+		}
+		*opt.val = v
+	}
+	if p.Lang == "tsx" {
+		p.Lang = "ts"
+	}
+	p.Metric = strings.TrimSpace(p.Metric)
+	if p.Repeat < 0 || p.Repeat > 15 {
+		return fmt.Errorf("repeat 必须在 1 到 15 之间")
+	}
+	if p.Kind != "cmd" && (p.Input != "" || p.Repeat > 1) {
+		return fmt.Errorf("仅 cmd 支持 input 或 repeat")
+	}
+	if p.Kind == "dep_guard" && len(p.Forbid) == 0 {
+		return fmt.Errorf("缺少 forbid 规则列表")
+	}
+	if p.Kind == "ir_query" && strings.HasPrefix(p.Field, "mod") && (p.GroupBy == "file" || p.Scope != "biz") {
+		return fmt.Errorf("模块字段只支持业务模块聚合")
+	}
+	if IsIRProbeKind(p.Kind) {
+		if p.Metric == "" {
+			p.Metric = p.ID
+		}
+		for _, patterns := range [][]string{p.From, p.Forbid, p.Paths, p.Exclude} {
+			for _, pat := range patterns {
+				if _, err := path.Match(pat, ""); err != nil || strings.TrimSpace(pat) == "" {
+					return fmt.Errorf("无效匹配模式 %q", pat)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *RepoSpec) Summary(hasFile bool) RepoSpecSummary {
@@ -292,7 +318,7 @@ func (s *RepoSpec) Summary(hasFile bool) RepoSpecSummary {
 	}
 	irKeys := map[string]bool{}
 	for _, p := range s.Probes {
-		if IsIRProbeKind(p.Kind) {
+		if IsIRProbeKind(p.Kind) && p.RunOn != "check" {
 			k := strings.TrimSpace(p.Metric)
 			if k == "" {
 				k = p.ID
@@ -304,9 +330,7 @@ func (s *RepoSpec) Summary(hasFile bool) RepoSpecSummary {
 	}
 	metrics := make([]MetricSpec, len(s.Metrics))
 	for i, m := range s.Metrics {
-		if strings.TrimSpace(m.Expr) != "" || irKeys[m.Key] {
-			m.Dense = true
-		}
+		m.Dense = strings.TrimSpace(m.Expr) != "" || irKeys[m.Key]
 		metrics[i] = m
 	}
 	return RepoSpecSummary{

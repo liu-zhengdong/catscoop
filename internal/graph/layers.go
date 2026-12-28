@@ -266,10 +266,12 @@ func resolveGoImportMod(impSpec string, knownGoMods map[string]bool) string {
 			}
 		}
 	}
-	for mod := range knownGoMods {
-		if mod != "root" && (impSpec == mod || strings.HasSuffix(impSpec, "/"+mod)) {
-			return mod
+	// Try longest suffix first, independent of map iteration order.
+	for rest := impSpec; rest != ""; {
+		if rest != "root" && knownGoMods[rest] {
+			return rest
 		}
+		_, rest, _ = strings.Cut(rest, "/")
 	}
 	return ""
 }
@@ -315,11 +317,12 @@ type FileImportEdge struct {
 	ToMod     string `json:"toMod,omitempty"`
 	RawImport string `json:"rawImport"`
 	Lang      string `json:"lang"`
-	Runtime   bool   `json:"runtime"`
+	Line      int    `json:"line"`
+	IsTest    bool   `json:"isTest"`
 }
 
 // CollectFileImportEdges resolves Go, TS/React, and Java imports from already-parsed FileIRs.
-func CollectFileImportEdges(files map[string]*lang.FileIR, includeTests bool) []FileImportEdge {
+func CollectFileImportEdges(files map[string]*lang.FileIR) []FileImportEdge {
 	knownGoMods := map[string]bool{}
 	knownJavaMods := map[string]bool{}
 	knownTSFiles := map[string]*lang.FileIR{}
@@ -347,40 +350,31 @@ func CollectFileImportEdges(files map[string]*lang.FileIR, includeTests bool) []
 	var edges []FileImportEdge
 	for _, p := range paths {
 		ir := files[p]
-		if ir == nil || (!includeTests && ir.IsTest) {
-			continue
-		}
-		cl := canonicalLang(ir.Lang)
 		for _, imp := range ir.Imports {
-			e := FileImportEdge{
-				FromFile:  ir.Path,
-				FromMod:   ir.Module,
-				RawImport: imp.Spec,
-				Lang:      cl,
-				Runtime:   imp.Runtime,
-			}
-			switch cl {
-			case "go":
-				if dst := resolveGoImportMod(imp.Spec, knownGoMods); dst != "" && dst != ir.Module {
-					e.ToMod = dst
-				}
-			case "ts":
-				if resolved := resolveTSImport(ir.Path, imp.Spec, knownTSFiles); resolved != "" && resolved != ir.Path {
-					e.ToFile = resolved
-					e.ToMod = knownTSFiles[resolved].Module
-				}
-			case "java":
-				pkg := imp.Spec
-				if idx := strings.LastIndex(pkg, "."); idx > 0 {
-					pkg = pkg[:idx]
-				}
-				pkg = strings.TrimSuffix(pkg, ".impl")
-				if knownJavaMods[pkg] && pkg != ir.Module {
-					e.ToMod = pkg
-				}
-			}
-			edges = append(edges, e)
+			edges = append(edges, resolveImport(ir, imp, knownGoMods, knownJavaMods, knownTSFiles))
 		}
 	}
 	return edges
+}
+
+func resolveImport(ir *lang.FileIR, imp lang.ImportRef, goMods, javaMods map[string]bool, tsFiles map[string]*lang.FileIR) FileImportEdge {
+	e := FileImportEdge{FromFile: ir.Path, FromMod: ir.Module, Lang: canonicalLang(ir.Lang), RawImport: imp.Spec, Line: imp.Line, IsTest: ir.IsTest}
+	switch e.Lang {
+	case "go":
+		e.ToMod = resolveGoImportMod(imp.Spec, goMods)
+	case "ts":
+		if target := resolveTSImport(ir.Path, imp.Spec, tsFiles); target != "" && target != ir.Path {
+			e.ToFile, e.ToMod = target, tsFiles[target].Module
+		}
+	case "java":
+		pkg := imp.Spec
+		if idx := strings.LastIndex(pkg, "."); idx > 0 {
+			pkg = pkg[:idx]
+		}
+		pkg = strings.TrimSuffix(pkg, ".impl")
+		if javaMods[pkg] {
+			e.ToMod = pkg
+		}
+	}
+	return e
 }

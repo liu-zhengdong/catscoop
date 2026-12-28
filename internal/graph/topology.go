@@ -163,7 +163,9 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		for _, t := range ir.Tables {
 			tableSet[ir.Module+"::"+t] = true
 		}
-		modLang[ir.Module] = cl
+		if prev := modLang[ir.Module]; prev == "" || cl < prev {
+			modLang[ir.Module] = cl
+		}
 		modFiles[ir.Module] = append(modFiles[ir.Module], ir)
 		modLOC[ir.Module] += ir.LOC
 		switch cl {
@@ -193,72 +195,44 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 	type edgeKey struct{ src, dst, l string }
 	outerEdgeSet := map[edgeKey]bool{}
 	var layerViolations []LayerViolation
-	seenViol := map[string]bool{}
+
 	depEdges := 0
 
 	for _, ir := range files {
 		if ir.IsTest {
 			continue
 		}
-		cl := canonicalLang(ir.Lang)
-		switch cl {
-		case "go":
-			seenDst := map[string]bool{}
-			for _, imp := range ir.Imports {
-				dst := resolveGoImportMod(imp.Spec, knownGoMods)
-				if dst != "" && dst != ir.Module && !seenDst[dst] {
-					seenDst[dst] = true
-					depEdges++
-					outerEdgeSet[edgeKey{ir.Module, dst, "go"}] = true
+		seen := map[string]bool{}
+		for _, imp := range ir.Imports {
+			e := resolveImport(ir, imp, knownGoMods, knownJavaMods, knownTSFiles)
+			target := e.ToFile
+			if target == "" {
+				if e.ToMod == "" || e.ToMod == ir.Module {
+					continue
 				}
+				target = e.ToMod
 			}
-		case "ts":
-			seenTarget := map[string]bool{}
-			for _, imp := range ir.Imports {
-				resolved := resolveTSImport(ir.Path, imp.Spec, knownTSFiles)
-				if resolved == "" || resolved == ir.Path {
-					continue
-				}
-				if !seenTarget[resolved] {
-					seenTarget[resolved] = true
-					depEdges++
-				}
-				dstMod := knownTSFiles[resolved].Module
-				if dstMod == ir.Module {
-					continue
-				}
-				outerEdgeSet[edgeKey{ir.Module, dstMod, "ts"}] = true
-				if isFoundationMod(ir.Module, "ts") && !isHealthyEdge(ir.Module, dstMod, "ts") {
-					vk := ir.Path + "->" + resolved
-					if !seenViol[vk] {
-						seenViol[vk] = true
-						layerViolations = append(layerViolations, LayerViolation{
-							SrcMod: ir.Module, DstMod: dstMod, FromFile: ir.Path, ToFile: resolved,
-						})
-					}
-				}
+			if seen[target] {
+				continue
 			}
-		case "java":
-			seenDst := map[string]bool{}
-			for _, imp := range ir.Imports {
-				pkg := imp.Spec
-				if idx := strings.LastIndex(pkg, "."); idx > 0 {
-					pkg = pkg[:idx]
-				}
-				if strings.HasSuffix(pkg, ".impl") {
-					pkg = strings.TrimSuffix(pkg, ".impl")
-				}
-				if !knownJavaMods[pkg] || pkg == ir.Module {
-					continue
-				}
-				if !seenDst[pkg] {
-					seenDst[pkg] = true
-					depEdges++
-					outerEdgeSet[edgeKey{ir.Module, pkg, "java"}] = true
-				}
+			seen[target] = true
+			depEdges++
+			if e.ToMod == ir.Module {
+				continue
+			}
+			outerEdgeSet[edgeKey{ir.Module, e.ToMod, e.Lang}] = true
+			if e.Lang == "ts" && isFoundationMod(ir.Module, "ts") && !isHealthyEdge(ir.Module, e.ToMod, "ts") {
+				layerViolations = append(layerViolations, LayerViolation{SrcMod: ir.Module, DstMod: e.ToMod, FromFile: ir.Path, ToFile: e.ToFile})
 			}
 		}
 	}
+	sort.Slice(layerViolations, func(i, j int) bool {
+		a, b := layerViolations[i], layerViolations[j]
+		if a.FromFile != b.FromFile {
+			return a.FromFile < b.FromFile
+		}
+		return a.ToFile < b.ToFile
+	})
 	m.DepEdges = depEdges
 	m.LayerViolations = len(layerViolations)
 
@@ -343,7 +317,10 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		if tmpEdges[i].src != tmpEdges[j].src {
 			return tmpEdges[i].src < tmpEdges[j].src
 		}
-		return tmpEdges[i].dst < tmpEdges[j].dst
+		if tmpEdges[i].dst != tmpEdges[j].dst {
+			return tmpEdges[i].dst < tmpEdges[j].dst
+		}
+		return tmpEdges[i].kind < tmpEdges[j].kind
 	})
 
 	// Optional inner topologies (only built for HEAD snapshot, not every historical commit!)

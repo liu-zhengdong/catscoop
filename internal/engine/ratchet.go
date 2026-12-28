@@ -3,8 +3,10 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"sort"
 
 	"github.com/liu-zhengdong/catscoop/internal/lang"
@@ -314,39 +316,16 @@ func seedCustomRatchets(scan *WorkspaceScan) map[string]CustomRatchetCap {
 			continue
 		}
 		val, hasScalar := scan.CustomMetrics[ms.Key]
-		items := scan.CustomItems[ms.Key]
-		if !hasScalar && len(items) == 0 {
+		items, hasItems := scan.CustomItems[ms.Key]
+		if !hasScalar && !hasItems {
 			continue
 		}
-		dir := ms.Direction
-		if dir != "higher" {
-			dir = "lower"
+		capCfg := CustomRatchetCap{Direction: ms.Direction, Limit: val, Buffer: ms.RatchetBuffer, BufferPct: ms.RatchetBufferPct}
+		if capCfg.Direction != "higher" {
+			capCfg.Direction = "lower"
 		}
-		capCfg := CustomRatchetCap{
-			Direction: dir,
-			Limit:     math.Round(val*1000) / 1000,
-			Buffer:    ms.RatchetBuffer,
-			BufferPct: ms.RatchetBufferPct,
-		}
-		if len(items) > 0 {
-			seededItems := map[string]float64{}
-			if ms.Threshold != nil {
-				th := math.Round(*ms.Threshold*1000) / 1000
-				capCfg.ItemLimit = &th
-				for ek, ev := range items {
-					rv := math.Round(ev*1000) / 1000
-					if (dir == "higher" && rv < th-1e-6) || (dir != "higher" && rv > th+1e-6) {
-						seededItems[ek] = rv
-					}
-				}
-			} else {
-				for ek, ev := range items {
-					seededItems[ek] = math.Round(ev*1000) / 1000
-				}
-			}
-			if len(seededItems) > 0 {
-				capCfg.Items = seededItems
-			}
+		if hasItems {
+			capCfg.seedItems(ms.Threshold, items)
 		}
 		out[ms.Key] = capCfg
 	}
@@ -356,107 +335,84 @@ func seedCustomRatchets(scan *WorkspaceScan) map[string]CustomRatchetCap {
 	return out
 }
 
-func evaluateCustomRatchets(scan *WorkspaceScan, r *Ratchet, res *GateResult) {
-	if scan == nil || len(r.Custom) == 0 {
-		return
+func (c *CustomRatchetCap) seedItems(threshold *float64, items map[string]float64) {
+	if threshold != nil {
+		v := *threshold
+		c.ItemLimit = &v
 	}
-	const eps = 1e-6
-	keys := make([]string, 0, len(r.Custom))
-	for k := range r.Custom {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		capCfg := r.Custom[k]
-		if val, ok := scan.CustomMetrics[k]; ok {
-			buf := effectiveCustomBuffer(capCfg.Limit, capCfg.Buffer, capCfg.BufferPct)
-			if capCfg.Direction == "higher" {
-				floor := capCfg.Limit - buf
-				if val+eps < floor {
-					res.Violations = append(res.Violations, GateViolation{
-						Rule: "custom-metric:" + k, Target: k, Actual: int(math.Round(val)), Limit: int(math.Round(floor)),
-						Message: fmt.Sprintf("自定义指标 %s 降至 %.3f（低于下限 %.3f）", k, val, floor),
-					})
-				} else if val > capCfg.Limit+eps {
-					res.Improvements = append(res.Improvements, fmt.Sprintf("自定义指标 %s 提升 %.3f -> %.3f", k, capCfg.Limit, val))
-				}
-			} else {
-				ceil := capCfg.Limit + buf
-				if val-eps > ceil {
-					res.Violations = append(res.Violations, GateViolation{
-						Rule: "custom-metric:" + k, Target: k, Actual: int(math.Round(val)), Limit: int(math.Round(ceil)),
-						Message: fmt.Sprintf("自定义指标 %s 升至 %.3f（超出上限 %.3f）", k, val, ceil),
-					})
-				} else if val+eps < capCfg.Limit {
-					res.Improvements = append(res.Improvements, fmt.Sprintf("自定义指标 %s 下降 %.3f -> %.3f", k, capCfg.Limit, val))
-				}
+	for k, v := range items {
+		if threshold == nil || c.worse(v, *threshold) {
+			if c.Items == nil {
+				c.Items = map[string]float64{}
 			}
-		}
-		if curItems, hasItems := scan.CustomItems[k]; hasItems {
-			evaluateCustomItemRatchet(k, capCfg, curItems, res)
+			c.Items[k] = v
 		}
 	}
 }
 
-func evaluateCustomItemRatchet(metricKey string, capCfg CustomRatchetCap, curItems map[string]float64, res *GateResult) {
-	if len(capCfg.Items) == 0 && capCfg.ItemLimit == nil {
+func (c CustomRatchetCap) worse(value, limit float64) bool {
+	if c.Direction == "higher" {
+		return value+1e-6 < limit
+	}
+	return value-1e-6 > limit
+}
+
+func (c CustomRatchetCap) improved(value, base float64) bool {
+	gain := base - value
+	if c.Direction == "higher" {
+		gain = -gain
+	}
+	return gain > math.Max(1e-6, math.Abs(base)*c.BufferPct/100)
+}
+
+func evaluateCustomRatchets(scan *WorkspaceScan, r *Ratchet, res *GateResult) {
+	if scan == nil || len(r.Custom) == 0 {
 		return
 	}
-	const eps = 1e-6
-	higher := capCfg.Direction == "higher"
-	entities := make([]string, 0, len(curItems))
-	for e := range curItems {
-		entities = append(entities, e)
+	for _, k := range slices.Sorted(maps.Keys(r.Custom)) {
+		c := r.Custom[k]
+		if val, ok := scan.CustomMetrics[k]; ok {
+			c.evaluateBound("custom-metric:"+k, k, "自定义指标 "+k, val, c.Limit, res)
+			if _, hasItems := scan.CustomItems[k]; !hasItems && (len(c.Items) > 0 || c.ItemLimit != nil) {
+				res.Violations = append(res.Violations, GateViolation{Rule: "custom-item:" + k, Target: k, Message: k + " 缺少实体明细 items"})
+			}
+		}
+		if items, ok := scan.CustomItems[k]; ok {
+			evaluateCustomItemRatchet(k, c, items, res)
+		}
 	}
-	sort.Strings(entities)
-	for _, ent := range entities {
-		val := curItems[ent]
-		if base, exempt := capCfg.Items[ent]; exempt {
-			buf := effectiveCustomBuffer(base, capCfg.Buffer, capCfg.BufferPct)
-			if higher {
-				if val+eps < base-buf {
-					res.Violations = append(res.Violations, GateViolation{
-						Rule: "custom-item:" + metricKey, Target: ent, Actual: int(math.Round(val)), Limit: int(math.Round(base - buf)),
-						Message: fmt.Sprintf("%s[%s] 降至 %.3f（低于存量水位 %.3f）", metricKey, ent, val, base-buf),
-					})
-				} else if capCfg.ItemLimit != nil && val+eps >= *capCfg.ItemLimit {
-					res.Improvements = append(res.Improvements, fmt.Sprintf("%s[%s] 达标 %.3f（可移出豁免）", metricKey, ent, val))
-				} else if val > base+eps {
-					res.Improvements = append(res.Improvements, fmt.Sprintf("%s[%s] 提升 %.3f -> %.3f", metricKey, ent, base, val))
-				}
+}
+
+func (c CustomRatchetCap) evaluateBound(rule, target, label string, val, base float64, res *GateResult) {
+	buf := effectiveCustomBuffer(base, c.Buffer, c.BufferPct)
+	lim := base + buf
+	if c.Direction == "higher" {
+		lim = base - buf
+	}
+	if c.worse(val, lim) {
+		res.Violations = append(res.Violations, GateViolation{Rule: rule, Target: target, Actual: int(math.Round(val)), Limit: int(math.Round(lim)), Message: fmt.Sprintf("%s 为 %.3f（违反水位 %.3f）", label, val, lim)})
+	} else if c.improved(val, base) {
+		res.Improvements = append(res.Improvements, fmt.Sprintf("%s 改善 %.3f -> %.3f", label, base, val))
+	}
+}
+
+func evaluateCustomItemRatchet(key string, c CustomRatchetCap, items map[string]float64, res *GateResult) {
+	for _, ent := range slices.Sorted(maps.Keys(items)) {
+		val := items[ent]
+		if base, ok := c.Items[ent]; ok {
+			if c.ItemLimit != nil && !c.worse(val, *c.ItemLimit) {
+				res.Improvements = append(res.Improvements, fmt.Sprintf("%s[%s] 达标 %.3f（可移出豁免）", key, ent, val))
 			} else {
-				if val-eps > base+buf {
-					res.Violations = append(res.Violations, GateViolation{
-						Rule: "custom-item:" + metricKey, Target: ent, Actual: int(math.Round(val)), Limit: int(math.Round(base + buf)),
-						Message: fmt.Sprintf("%s[%s] 升至 %.3f（超出存量水位 %.3f）", metricKey, ent, val, base+buf),
-					})
-				} else if capCfg.ItemLimit != nil && val-eps <= *capCfg.ItemLimit {
-					res.Improvements = append(res.Improvements, fmt.Sprintf("%s[%s] 达标 %.3f（可移出豁免）", metricKey, ent, val))
-				} else if val+eps < base {
-					res.Improvements = append(res.Improvements, fmt.Sprintf("%s[%s] 下降 %.3f -> %.3f", metricKey, ent, base, val))
-				}
+				c.evaluateBound("custom-item:"+key, ent, key+"["+ent+"]", val, base, res)
 			}
-			continue
-		}
-		if capCfg.ItemLimit != nil {
-			lim := *capCfg.ItemLimit
-			if (higher && val+eps < lim) || (!higher && val-eps > lim) {
-				res.Violations = append(res.Violations, GateViolation{
-					Rule: "custom-item:" + metricKey, Target: ent, Actual: int(math.Round(val)), Limit: int(math.Round(lim)),
-					Message: fmt.Sprintf("新增实体 %s[%s] 为 %.3f（违反红线 %.3f）", metricKey, ent, val, lim),
-				})
-			}
+		} else if c.ItemLimit != nil && c.worse(val, *c.ItemLimit) {
+			res.Violations = append(res.Violations, GateViolation{Rule: "custom-item:" + key, Target: ent, Actual: int(math.Round(val)), Limit: int(math.Round(*c.ItemLimit)), Message: fmt.Sprintf("%s[%s] 为 %.3f（违反红线 %.3f）", key, ent, val, *c.ItemLimit)})
 		}
 	}
-	oldKeys := make([]string, 0, len(capCfg.Items))
-	for ent := range capCfg.Items {
-		if _, ok := curItems[ent]; !ok {
-			oldKeys = append(oldKeys, ent)
+	for ent := range c.Items {
+		if _, ok := items[ent]; !ok {
+			res.Improvements = append(res.Improvements, fmt.Sprintf("存量实体 %s[%s] 已移除（可收紧水位）", key, ent))
 		}
-	}
-	sort.Strings(oldKeys)
-	for _, ent := range oldKeys {
-		res.Improvements = append(res.Improvements, fmt.Sprintf("存量实体 %s[%s] 已移除（可收紧水位）", metricKey, ent))
 	}
 }
 
@@ -471,42 +427,26 @@ func tightenCustomRatchets(scan *WorkspaceScan, r *Ratchet, tightened int) (map[
 			v := *c.ItemLimit
 			cp.ItemLimit = &v
 		}
-		if len(c.Items) > 0 {
-			cp.Items = make(map[string]float64, len(c.Items))
-			for ek, ev := range c.Items {
-				cp.Items[ek] = ev
-			}
-		}
+		cp.Items = maps.Clone(c.Items)
 		next[k] = cp
 	}
 	// Auto-enroll newly added ratchet:true metrics from .catscoop.json
 	for k, seeded := range seedCustomRatchets(scan) {
-		if _, exists := next[k]; !exists {
+		if c, exists := next[k]; !exists {
 			next[k] = seeded
+			tightened++
+		} else if c.ItemLimit == nil && seeded.ItemLimit != nil && len(c.Items) == 0 {
+			c.ItemLimit, c.Items = seeded.ItemLimit, seeded.Items
+			next[k] = c
 			tightened++
 		}
 	}
-	const eps = 1e-6
 	for k, capCfg := range next {
-		higher := capCfg.Direction == "higher"
-		if val, ok := scan.CustomMetrics[k]; ok {
-			rounded := math.Round(val*1000) / 1000
-			// For noisy metrics (BufferPct > 0), require improvement beyond the relative noise band before ratcheting down.
-			minGain := eps
-			if capCfg.BufferPct > 0 {
-				minGain = math.Max(eps, math.Abs(capCfg.Limit)*capCfg.BufferPct/100.0)
-			}
-			if higher {
-				if rounded > capCfg.Limit+minGain {
-					capCfg.Limit = rounded
-					tightened++
-				}
-			} else if rounded+minGain < capCfg.Limit {
-				capCfg.Limit = rounded
-				tightened++
-			}
+		if val, ok := scan.CustomMetrics[k]; ok && capCfg.improved(val, capCfg.Limit) {
+			capCfg.Limit = val
+			tightened++
 		}
-		if curItems, hasItems := scan.CustomItems[k]; hasItems && (len(capCfg.Items) > 0 || capCfg.ItemLimit != nil) {
+		if curItems, hasItems := scan.CustomItems[k]; hasItems {
 			capCfg.Items, tightened = tightenCustomItems(capCfg, curItems, tightened)
 		}
 		next[k] = capCfg
@@ -518,29 +458,15 @@ func tightenCustomRatchets(scan *WorkspaceScan, r *Ratchet, tightened int) (map[
 }
 
 func tightenCustomItems(capCfg CustomRatchetCap, curItems map[string]float64, tightened int) (map[string]float64, int) {
-	const eps = 1e-6
-	higher := capCfg.Direction == "higher"
 	out := map[string]float64{}
 	for ent, base := range capCfg.Items {
 		cur, exists := curItems[ent]
-		if !exists {
+		if !exists || (capCfg.ItemLimit != nil && !capCfg.worse(cur, *capCfg.ItemLimit)) {
 			tightened++
 			continue
 		}
-		rv := math.Round(cur*1000) / 1000
-		if capCfg.ItemLimit != nil {
-			lim := *capCfg.ItemLimit
-			if (higher && rv+eps >= lim) || (!higher && rv-eps <= lim) {
-				tightened++
-				continue
-			}
-		}
-		minGain := eps
-		if capCfg.BufferPct > 0 {
-			minGain = math.Max(eps, math.Abs(base)*capCfg.BufferPct/100.0)
-		}
-		if (higher && rv > base+minGain) || (!higher && rv+minGain < base) {
-			out[ent] = rv
+		if capCfg.improved(cur, base) {
+			out[ent] = cur
 			tightened++
 		} else {
 			out[ent] = base
@@ -550,7 +476,7 @@ func tightenCustomItems(capCfg CustomRatchetCap, curItems map[string]float64, ti
 	if capCfg.ItemLimit == nil {
 		for ent, cur := range curItems {
 			if _, ok := capCfg.Items[ent]; !ok {
-				out[ent] = math.Round(cur*1000) / 1000
+				out[ent] = cur
 				tightened++
 			}
 		}

@@ -2,11 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 5
-
-// MinTrackedFuncLOC keeps blob_ir compact while capturing both Java/TS (120+)
-// and Go (200+) long-function thresholds.
-const MinTrackedFuncLOC = 80
+const AnalyzerVersion = 6
 
 type Severity string
 
@@ -17,6 +13,7 @@ const (
 )
 
 type ImportRef struct {
+	Line    int    `json:"line"`
 	Spec    string `json:"s"`
 	Runtime bool   `json:"r,omitempty"`
 }

@@ -248,7 +248,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	commits, err := s.store.GetCommits(id, limit)
+	// Evaluate windows over the same history as static exports, then slice for display.
+	spec, hasSpec, _ := engine.LoadRepoSpec(repo.Path)
+	fetch := limit
+	if spec != nil && limit > 0 && repo.CommitCount > limit {
+		for _, m := range spec.Metrics {
+			if _, window, _ := engine.InspectFormula(m.Expr); window {
+				fetch = 0
+				break
+			}
+		}
+	}
+	commits, err := s.store.GetCommits(id, fetch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -256,7 +267,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if commits == nil {
 		commits = []store.CommitRow{}
 	}
-	ciMeasured, specSummary := overlayCommitMeta(s.store, *repo, commits)
+	ciMeasured, specSummary := overlayCommitMeta(s.store, *repo, commits, spec, hasSpec)
+	if limit > 0 && len(commits) > limit {
+		commits = commits[len(commits)-limit:]
+		ciMeasured = 0
+		for _, c := range commits {
+			if c.Metrics.CISec != nil {
+				ciMeasured++
+			}
+		}
+	}
 	snap, err := s.store.GetSnapshot(id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

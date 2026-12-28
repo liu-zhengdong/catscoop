@@ -17,6 +17,7 @@ type replayResult struct {
 	dup            *graph.DuplicationTracker
 	baseModLOC     map[string]int
 	headMetrics    graph.SnapshotMetrics
+	rawHeadMetrics graph.SnapshotMetrics
 	headOuter      graph.OuterTopology
 	headInners     map[string]graph.InnerTopology
 	headIRFindings []lang.Finding
@@ -42,18 +43,7 @@ func replayCommitStream(
 	cached map[store.BlobCacheKey]*lang.FileIR,
 	docSizes map[string]int,
 	spec *RepoSpec,
-) replayResult {
-	var topoCfg *graph.TopologyConfig
-	hasIRProbes := false
-	if spec != nil {
-		topoCfg = spec.Topology
-		for _, p := range spec.Probes {
-			if IsIRProbeKind(p.Kind) {
-				hasIRProbes = true
-				break
-			}
-		}
-	}
+) (replayResult, error) {
 	curFiles := make(map[string]*lang.FileIR, len(baseTree))
 	curBootDocs := map[string]int{}
 	dup := graph.NewDuplicationTracker()
@@ -85,7 +75,7 @@ func replayCommitStream(
 	var baseLine complexityBaseline
 	var headOuter graph.OuterTopology
 	var headInners map[string]graph.InnerTopology
-	var headMetrics graph.SnapshotMetrics
+	var headMetrics, rawHeadMetrics graph.SnapshotMetrics
 	var headIRFindings []lang.Finding
 
 	for idx, ev := range events {
@@ -116,10 +106,16 @@ func replayCommitStream(
 		mass20, churnRate, reworkRate, adrChanges20, cogTokK := summarizeWindow(win, bootBytes)
 
 		isHead := idx == len(events)-1
-		snapM, outer, inners := graph.BuildSnapshot(curFiles, dup, isHead, topoCfg)
+		snapM, outer, inners := graph.BuildSnapshot(curFiles, dup, isHead, spec.Topology)
+		if isHead {
+			rawHeadMetrics = snapM
+		}
 		var irCustom map[string]float64
-		if hasIRProbes {
-			irRes := EvalIRProbes(curFiles, outer, spec)
+		if len(spec.Probes) > 0 {
+			irRes, err := runProbesInternal("", spec, "scan", "all", &WorkspaceScan{Files: curFiles, OuterTopology: outer}, irOnly)
+			if err != nil {
+				return replayResult{}, err
+			}
 			if len(irRes.Metrics) > 0 {
 				irCustom = irRes.Metrics
 			}
@@ -188,12 +184,13 @@ func replayCommitStream(
 		dup:            dup,
 		baseModLOC:     baseModLOC,
 		headMetrics:    headMetrics,
+		rawHeadMetrics: rawHeadMetrics,
 		headOuter:      headOuter,
 		headInners:     headInners,
 		headIRFindings: headIRFindings,
 		authors:        sortAuthors(authorMap),
 		fixHotspots:    sortFixHotspots(fileChurn, curFiles),
-	}
+	}, nil
 }
 
 func applyCommitChanges(

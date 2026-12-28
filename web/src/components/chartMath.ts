@@ -56,7 +56,8 @@ function calcAxisScale(commits: CommitRow[], key: NumericMetricKey, allowNeg?: b
   if (vals.length === 0) return { lo: 0, hi: 1, ticks: [0, 0.33, 0.66, 1], validCount: 0 };
   let lo = Math.min(...vals);
   let hi = Math.max(...vals);
-  if (allowNeg) {
+  const signed = allowNeg || lo < 0;
+  if (signed) {
     lo = Math.min(lo, 0);
     hi = Math.max(hi, 0);
   }
@@ -67,7 +68,7 @@ function calcAxisScale(commits: CommitRow[], key: NumericMetricKey, allowNeg?: b
     hi += eps;
   }
   const pad = (hi - lo) * 0.12;
-  lo = allowNeg ? lo - pad : Math.max(0, lo - pad);
+  lo = signed ? lo - pad : Math.max(0, lo - pad);
   hi = hi + pad;
   return { lo, hi, ticks: [0, 0.25, 0.5, 0.75, 1].map((r) => lo + (hi - lo) * r), validCount: vals.length };
 }
@@ -194,14 +195,14 @@ export function computeChartGeometry(
   for (let i = 0; i < n; i++) {
     if (ys1[i] !== null) pts1.push({ x: xs[i], y: ys1[i]! });
   }
-  const zeroY = m1.allowNegative && s1.lo < 0 && s1.hi > 0 ? y1At(0) : null;
+  const zeroY = s1.lo < 0 && s1.hi > 0 ? y1At(0) : null;
   const baseLineY = zeroY ?? CHART_PAD.top + plotH;
   const line1 = pts1.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
   const area1 =
     pts1.length > 1
       ? `${line1} L${pts1[pts1.length - 1].x.toFixed(1)},${baseLineY.toFixed(1)} L${pts1[0].x.toFixed(1)},${baseLineY.toFixed(1)} Z`
       : "";
-  const threshY = m1.threshold && m1.threshold >= s1.lo && m1.threshold <= s1.hi ? y1At(m1.threshold) : null;
+  const threshY = m1.threshold !== undefined && m1.threshold >= s1.lo && m1.threshold <= s1.hi ? y1At(m1.threshold) : null;
 
   let line2 = "";
   let y2Ticks: number[] = [];

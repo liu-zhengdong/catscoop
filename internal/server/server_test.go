@@ -187,6 +187,7 @@ func TestCustomSpecMetricsAndDeclarativeViewsAPI(t *testing.T) {
   "version": 1,
   "metrics": [
     {"key": "branchPerK", "name": "千行分支", "unit": "/kLOC", "direction": "lower", "expr": "branches / max(bizLoc / 1000, 0.01)"},
+    {"key":"growth","expr":"delta(bizLoc,1)"},
     {"key": "apkMB", "name": "安装包体积", "unit": "MB", "direction": "lower"}
   ],
   "views": [
@@ -222,7 +223,7 @@ func TestCustomSpecMetricsAndDeclarativeViewsAPI(t *testing.T) {
 	postResp, err := http.Post(
 		srv.URL+"/api/repos/"+stats.RepoID+"/metrics",
 		"application/json",
-		strings.NewReader(`{"metrics":{"apkMB":18.4}}`),
+		strings.NewReader(`{"metrics":{"apkMB":18.4,"growth":999}}`),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -248,6 +249,18 @@ func TestCustomSpecMetricsAndDeclarativeViewsAPI(t *testing.T) {
 		t.Fatalf("expected declarative view in overview spec, got %+v", ov.Spec)
 	}
 	latestCustom := ov.Commits[len(ov.Commits)-1].Metrics.Custom
+	one, err := http.Get(srv.URL + "/api/repos/" + stats.RepoID + "/overview?range=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Body.Close()
+	var page struct {
+		Commits []store.CommitRow `json:"commits"`
+	}
+	want := float64(ov.Commits[1].Metrics.BizLOC - ov.Commits[0].Metrics.BizLOC)
+	if err := json.NewDecoder(one.Body).Decode(&page); err != nil || len(page.Commits) != 1 || page.Commits[0].Metrics.Custom["growth"] != want || latestCustom["growth"] != want {
+		t.Fatalf("window should be %v on both pages: %+v %+v %v", want, latestCustom, page, err)
+	}
 	if latestCustom["apkMB"] != 18.4 {
 		t.Fatalf("expected pushed apkMB=18.4 on HEAD, got %+v", latestCustom)
 	}

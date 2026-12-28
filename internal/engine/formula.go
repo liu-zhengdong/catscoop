@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -90,87 +91,97 @@ func BuiltinSnapshotMetricMap(m graph.SnapshotMetrics, custom map[string]float64
 	return vars
 }
 
-// EvalDerivedMetrics evaluates all formula-backed MetricSpecs (up to 4 passes for chained refs)
-// and returns the computed key->value map. Window functions require commit history and are skipped here.
-func EvalDerivedMetrics(vars map[string]float64, specs []MetricSpec) map[string]float64 {
-	if len(specs) == 0 {
+func normKey(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
+
+// Resolve references before evaluating any row. A window must see the complete
+// input series, even when the output is declared before its dependencies.
+func orderedFormulas(specs []MetricSpec) ([]MetricSpec, error) {
+	byName := map[string]MetricSpec{}
+	for _, m := range specs {
+		if m.Key != "" && strings.TrimSpace(m.Expr) != "" {
+			byName[normKey(m.Key)] = m
+		}
+	}
+	var ordered []MetricSpec
+	state := map[string]int{}
+	var visit func(string) error
+	visit = func(k string) error {
+		m, ok := byName[k]
+		if !ok || state[k] == 2 {
+			return nil
+		}
+		if state[k] == 1 {
+			return fmt.Errorf("公式循环引用 %q", m.Key)
+		}
+		state[k] = 1
+		refs, _, err := InspectFormula(m.Expr)
+		if err != nil {
+			return fmt.Errorf("指标 %s: %w", m.Key, err)
+		}
+		for _, ref := range refs {
+			if err := visit(normKey(ref)); err != nil {
+				return err
+			}
+		}
+		ordered = append(ordered, m)
+		state[k] = 2
 		return nil
 	}
-	env := make(map[string]float64, len(vars)+len(specs))
-	for k, v := range vars {
-		env[k] = v
+	for _, m := range specs {
+		if err := visit(normKey(m.Key)); err != nil {
+			return ordered, err
+		}
+	}
+	return ordered, nil
+}
+
+func EvalDerivedMetrics(vars map[string]float64, specs []MetricSpec) map[string]float64 {
+	ordered, _ := orderedFormulas(specs)
+	env := maps.Clone(vars)
+	if env == nil {
+		env = map[string]float64{}
 	}
 	out := map[string]float64{}
-	for pass := 0; pass < 4; pass++ {
-		progressed := false
-		for _, ms := range specs {
-			if ms.Key == "" || strings.TrimSpace(ms.Expr) == "" {
-				continue
-			}
-			if _, done := out[ms.Key]; done {
-				continue
-			}
-			val, err := EvalFormula(ms.Expr, env)
-			if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
-				continue
-			}
-			val = math.Round(val*1000) / 1000
-			out[ms.Key] = val
-			env[ms.Key] = val
-			progressed = true
-		}
-		if !progressed {
-			break
+	for _, m := range ordered {
+		delete(env, m.Key)
+	}
+	for _, m := range ordered {
+		val, err := EvalFormula(m.Expr, env)
+		val = math.Round(val*1000) / 1000
+		if err == nil && !math.IsNaN(val) && !math.IsInf(val, 0) {
+			out[m.Key], env[m.Key] = val, val
 		}
 	}
 	return out
 }
 
-// ApplySpecToCommits overlays derived formula metrics (including history window functions
-// prev/base/delta/avg and up to 4 chained passes) onto every commit row.
+// ApplySpecToCommits recomputes formulas from raw inputs, never stale pushed results.
 func ApplySpecToCommits(commits []store.CommitRow, spec *RepoSpec) {
-	if spec == nil || len(spec.Metrics) == 0 || len(commits) == 0 {
+	if spec == nil {
 		return
 	}
-	var formulaSpecs []MetricSpec
-	for _, ms := range spec.Metrics {
-		if ms.Key != "" && strings.TrimSpace(ms.Expr) != "" {
-			formulaSpecs = append(formulaSpecs, ms)
-		}
-	}
-	if len(formulaSpecs) == 0 {
+	ordered, _ := orderedFormulas(spec.Metrics)
+	if len(ordered) == 0 {
 		return
 	}
-
 	series := make([]map[string]float64, len(commits))
 	for i := range commits {
+		for _, m := range ordered {
+			delete(commits[i].Metrics.Custom, m.Key)
+		}
 		series[i] = BuiltinCommitMetricMap(commits[i].Metrics)
 	}
-
-	for pass := 0; pass < 4; pass++ {
-		progressed := false
-		for _, ms := range formulaSpecs {
-			for i := range commits {
-				if commits[i].Metrics.Custom != nil {
-					if _, exists := commits[i].Metrics.Custom[ms.Key]; exists {
-						continue
-					}
-				}
-				val, err := evalFormulaWithSeries(ms.Expr, series, i)
-				if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
-					continue
-				}
-				val = math.Round(val*1000) / 1000
-				if commits[i].Metrics.Custom == nil {
-					commits[i].Metrics.Custom = map[string]float64{}
-				}
-				commits[i].Metrics.Custom[ms.Key] = val
-				series[i][ms.Key] = val
-				progressed = true
+	for _, m := range ordered {
+		for i := range commits {
+			val, err := evalFormulaWithSeries(m.Expr, series, i)
+			val = math.Round(val*1000) / 1000
+			if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
+				continue
 			}
-		}
-		if !progressed {
-			break
+			if commits[i].Metrics.Custom == nil {
+				commits[i].Metrics.Custom = map[string]float64{}
+			}
+			commits[i].Metrics.Custom[m.Key], series[i][m.Key] = val, val
 		}
 	}
 }
@@ -449,9 +460,9 @@ func (p *exprParser) parseWindowFunc(name string) (float64, error) {
 		if err != nil {
 			return 0, err
 		}
-		winN = int(math.Round(v))
-		if winN < 1 {
-			winN = 1
+		winN = int(v)
+		if winN < 1 || float64(winN) != v {
+			return 0, fmt.Errorf("%s() window must be a positive integer", name)
 		}
 		hasWinArg = true
 	}
@@ -540,11 +551,16 @@ func lookupMetricVar(vars map[string]float64, name string) (float64, bool) {
 		return v, true
 	}
 	// Tolerate snake_case aliases for built-in camelCase metrics (e.g. biz_loc -> bizLoc).
-	norm := strings.ToLower(strings.ReplaceAll(name, "_", ""))
+	norm := normKey(name)
+	var value float64
+	found := false
 	for k, v := range vars {
-		if strings.ToLower(strings.ReplaceAll(k, "_", "")) == norm {
-			return v, true
+		if normKey(k) == norm {
+			if found {
+				return 0, false
+			}
+			value, found = v, true
 		}
 	}
-	return 0, false
+	return value, found
 }

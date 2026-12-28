@@ -176,7 +176,7 @@ func (w *javaWalker) walk(n *gts.Node, loopDepth int, inInterface bool, curClass
 		txt = strings.TrimSpace(txt)
 		if txt != "" {
 			w.imports = append(w.imports, txt)
-			w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Spec: txt, Runtime: true})
+			w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Spec: txt, Runtime: true, Line: int(n.StartPoint().Row) + 1})
 		}
 	case "type_identifier":
 		name := n.Text(w.src)
@@ -300,11 +300,9 @@ func (w *javaWalker) walkClass(n *gts.Node, loopDepth int) {
 			}
 		}
 		ln := int(n.StartPoint().Row) + 1
-		if fields >= 20 {
-			w.ir.ClassFields = append(w.ir.ClassFields, lang.ClassInfo{
-				Name: clsName, Fields: fields, Line: ln,
-			})
-		}
+		w.ir.ClassFields = append(w.ir.ClassFields, lang.ClassInfo{
+			Name: clsName, Fields: fields, Line: ln,
+		})
 		if !w.isTest && fields >= 30 && !lang.IsAllowedLine(w.allowed, ln) {
 			w.ir.Findings = append(w.ir.Findings, lang.Finding{
 				Rule:     "java/wide-class",
@@ -339,12 +337,10 @@ func (w *javaWalker) inspectMethod(n *gts.Node, inInterface bool, curClass strin
 	if curClass != "" {
 		display = curClass + "." + mName
 	}
-	if !w.isTest && mLOC >= lang.MinTrackedFuncLOC {
-		body := n.ChildByFieldName("body", w.l)
-		w.ir.Functions = append(w.ir.Functions, lang.FuncInfo{
-			Name: mName, DisplayName: display, Line: startLn, EndLine: endLn, LOC: mLOC, Branches: w.countSubBranches(body),
-		})
-	}
+	body := n.ChildByFieldName("body", w.l)
+	w.ir.Functions = append(w.ir.Functions, lang.FuncInfo{
+		Name: mName, DisplayName: display, Line: startLn, EndLine: endLn, LOC: mLOC, Branches: w.countSubBranches(body),
+	})
 	hasTx, hasPublic, txRollback := false, false, false
 	for i := 0; i < n.ChildCount(); i++ {
 		c := n.Child(i)

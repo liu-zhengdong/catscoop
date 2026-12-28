@@ -185,35 +185,7 @@ func ScanWorkspace(rootDir string) (*WorkspaceScan, error) {
 }
 
 func buildWorkspaceScan(absRoot string, paths []string, readSrc func(rel string) []byte, t0 time.Time) *WorkspaceScan {
-	results := make([]*lang.FileIR, len(paths))
-	workers := runtime.GOMAXPROCS(0)
-	if workers > len(paths) && len(paths) > 0 {
-		workers = len(paths)
-	}
-	ch := make(chan int, len(paths))
-	for i := range paths {
-		ch <- i
-	}
-	close(ch)
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range ch {
-				rel := paths[idx]
-				src := readSrc(rel)
-				if src == nil {
-					continue
-				}
-				if ir, ok := registry.Analyze(rel, src); ok {
-					results[idx] = &ir
-				}
-			}
-		}()
-	}
-	wg.Wait()
-
+	results := analyzeFiles(len(paths), func(i int) (string, []byte) { return paths[i], readSrc(paths[i]) })
 	fileMap := make(map[string]*lang.FileIR, len(paths))
 	dup := graph.NewDuplicationTracker()
 	for _, ir := range results {
@@ -343,19 +315,7 @@ func buildHeadArtifacts(files map[string]*lang.FileIR) ([]HotspotItem, []Monolit
 		monoliths = monoliths[:80]
 	}
 
-	sevRank := map[lang.Severity]int{lang.SeverityHard: 0, lang.SeverityWarn: 1, lang.SeverityInfo: 2}
-	sort.Slice(findings, func(i, j int) bool {
-		if sevRank[findings[i].Severity] != sevRank[findings[j].Severity] {
-			return sevRank[findings[i].Severity] < sevRank[findings[j].Severity]
-		}
-		if findings[i].Rule != findings[j].Rule {
-			return findings[i].Rule < findings[j].Rule
-		}
-		if findings[i].File != findings[j].File {
-			return findings[i].File < findings[j].File
-		}
-		return findings[i].Line < findings[j].Line
-	})
+	sortFindingsInPlace(findings)
 	return hotspots, monoliths, findings
 }
 
@@ -459,8 +419,14 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	}
 	headSHA := events[len(events)-1].SHA
 
+	spec, _, err := LoadRepoSpec(absPath)
+	if err != nil {
+		return nil, err
+	}
+	config, _ := json.Marshal([]any{lang.AnalyzerVersion, spec.Topology, spec.Probes})
+	scanKey := fmt.Sprintf("%x", sha1.Sum(config))
 	if !opts.Force {
-		if existing, err := st.GetRepo(repoID); err == nil && existing != nil && existing.HeadSHA == headSHA && existing.CommitCount >= len(events) && existing.ScanStatus == "ready" {
+		if existing, err := st.GetRepo(repoID); err == nil && existing != nil && existing.HeadSHA == headSHA && existing.CommitCount >= len(events) && existing.ScanStatus == "ready" && st.ScanKey(repoID) == scanKey {
 			return &ScanStats{
 				RepoID:        repoID,
 				Commits:       existing.CommitCount,
@@ -544,34 +510,10 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 			_ = st.SetRepoScanStatus(repoID, "error", err.Error())
 			return nil, err
 		}
-		parsedSlice := make([]*lang.FileIR, len(missKeys))
-		workers := runtime.GOMAXPROCS(0)
-		if workers > len(missKeys) {
-			workers = len(missKeys)
-		}
-		ch := make(chan int, len(missKeys))
-		for i := range missKeys {
-			ch <- i
-		}
-		close(ch)
-		var wg sync.WaitGroup
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range ch {
-					k := missKeys[idx]
-					src := blobBytes[k.BlobSHA]
-					if src == nil {
-						continue
-					}
-					if ir, ok := registry.Analyze(k.RelPath, src); ok {
-						parsedSlice[idx] = &ir
-					}
-				}
-			}()
-		}
-		wg.Wait()
+		parsedSlice := analyzeFiles(len(missKeys), func(i int) (string, []byte) {
+			k := missKeys[i]
+			return k.RelPath, blobBytes[k.BlobSHA]
+		})
 		for i, ir := range parsedSlice {
 			if ir != nil {
 				k := missKeys[i]
@@ -586,8 +528,11 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	}
 
 	// 5. Replay commit stream in memory with rolling conserved window
-	spec, _, _ := LoadRepoSpec(absPath)
-	rep := replayCommitStream(events, baseTree, cached, docSizes, spec)
+	rep, err := replayCommitStream(events, baseTree, cached, docSizes, spec)
+	if err != nil {
+		_ = st.SetRepoScanStatus(repoID, "error", err.Error())
+		return nil, err
+	}
 	hotspots, monoliths, findings := buildHeadArtifacts(rep.curFiles)
 	if len(rep.headIRFindings) > 0 {
 		findings = append(findings, rep.headIRFindings...)
@@ -608,11 +553,15 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		headScan := &WorkspaceScan{
 			RootDir:       absPath,
 			Files:         rep.curFiles,
-			Metrics:       rep.headMetrics,
+			Metrics:       rep.rawHeadMetrics,
+			Spec:          spec,
 			OuterTopology: rep.headOuter,
 			InnerTopology: rep.headInners,
 		}
-		runScanHeadProbes(st, repoID, absPath, headSHA, latestCommit.TS, headScan, &findings)
+		if err := runScanHeadProbes(st, repoID, absPath, headSHA, latestCommit.TS, headScan, &findings); err != nil {
+			_ = st.SetRepoScanStatus(repoID, "error", err.Error())
+			return nil, err
+		}
 	}
 	evoReport := buildEvoReport(absPath, rep.curFiles, rep.headMetrics, rep.headOuter, findings, rep.fixHotspots, latestCommit.Metrics)
 	latestB, _ := json.Marshal(latestCommit.Metrics)
@@ -627,6 +576,7 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	sumB, _ := json.Marshal(map[string]any{
 		"headSha":     headSHA,
 		"branch":      branch,
+		"scanKey":     scanKey,
 		"commitCount": len(rep.commitRows),
 		"langLoc":     rep.headMetrics.LangLOC,
 		"langTests":   rep.headMetrics.LangTests,
@@ -677,4 +627,29 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		BlobsParsed: len(newlyParsed),
 		ElapsedMs:   float64(time.Since(t0).Microseconds()) / 1000.0,
 	}, nil
+}
+
+func analyzeFiles(n int, read func(int) (string, []byte)) []*lang.FileIR {
+	results := make([]*lang.FileIR, n)
+	ch := make(chan int, n)
+	for i := range n {
+		ch <- i
+	}
+	close(ch)
+	var wg sync.WaitGroup
+	for range min(n, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for idx := range ch {
+				rel, src := read(idx)
+				if src == nil {
+					continue
+				}
+				if ir, ok := registry.Analyze(rel, src); ok {
+					results[idx] = &ir
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return results
 }

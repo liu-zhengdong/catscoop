@@ -588,6 +588,13 @@ FROM commits WHERE repo_id=? ORDER BY seq ASC`, repoID)
 	return out, rows.Err()
 }
 
+// ScanKey reads only the analysis fingerprint; missing/legacy snapshots require replay.
+func (s *Store) ScanKey(repoID string) string {
+	var key string
+	_ = s.db.QueryRow("SELECT json_extract(summary_json, '$.scanKey') FROM repo_snapshots WHERE repo_id=?", repoID).Scan(&key)
+	return key
+}
+
 func (s *Store) GetSnapshot(repoID string) (*RepoSnapshot, error) {
 	var snap RepoSnapshot
 	var outer, hot, find, mono, dup, auth, subs, evo, sum []byte

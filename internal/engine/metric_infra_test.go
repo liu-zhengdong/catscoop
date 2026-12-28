@@ -1,9 +1,9 @@
 package engine
 
 import (
+	"encoding/json"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,30 +15,7 @@ import (
 
 func TestIRQueryAndDepGuardEndToEnd(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	runGitCmd := func(args ...string) {
-		t.Helper()
-		c := exec.Command("git", args...)
-		c.Dir = dir
-		c.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Tester", "GIT_AUTHOR_EMAIL=t@example.com",
-			"GIT_COMMITTER_NAME=Tester", "GIT_COMMITTER_EMAIL=t@example.com",
-		)
-		if out, err := c.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, string(out))
-		}
-	}
-	writeF := func(rel, content string) {
-		p := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	runGitCmd("init", "-b", "main")
+	dir, runGitCmd, writeF := newMetricRepo(t)
 	writeF("go.mod", "module example.com/demo\n\ngo 1.24\n")
 	writeF("internal/server/srv.go", "package server\nfunc Handle() int { return 1 }\n")
 	// Commit 1: domain illegally imports server; long helper function with branches
@@ -86,8 +63,14 @@ func Calc(x int) int {
 	if _, err := ScanRepoHistory(st, dir, ScanOptions{Limit: 10, Force: true}); err != nil {
 		t.Fatal(err)
 	}
-	repos, _ := st.ListRepos()
-	commits, _ := st.GetCommits(repos[0].ID, 10)
+	repos, err := st.ListRepos()
+	if err != nil || len(repos) != 1 {
+		t.Fatalf("repos=%v err=%v", repos, err)
+	}
+	commits, err := st.GetCommits(repos[0].ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(commits) != 2 {
 		t.Fatalf("expected 2 commits, got %d", len(commits))
 	}
@@ -118,6 +101,9 @@ func Calc(x int) int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cached, err := ScanRepoHistory(st, dir, ScanOptions{Limit: 10}); err != nil || !cached.SkippedNoDiff {
+		t.Fatalf("cache miss: %+v err=%v", cached, err)
+	}
 	if repImprove.Verdict != VerdictPromote {
 		t.Fatalf("expected PROMOTE vs HEAD~1 via pure in-memory IR probes, got %+v", repImprove)
 	}
@@ -131,6 +117,16 @@ func Calc(x int) int {
 	if repRegress.Verdict != VerdictReject || len(repRegress.Regressions) == 0 {
 		t.Fatalf("expected REJECT on dep_guard violation, got %+v", repRegress)
 	}
+	// Only the uncommitted spec changes. Reuse blobs but refresh every history point.
+	writeF(DefaultSpecFile, `{"probes":[{"id":"maxFn","kind":"ir_query","field":"funcLoc","agg":"max"}]}`)
+	stats, err := ScanRepoHistory(st, dir, ScanOptions{Limit: 10})
+	if err != nil || stats.SkippedNoDiff || stats.BlobsParsed != 0 {
+		t.Fatalf("spec change: %+v err=%v", stats, err)
+	}
+	rows, err := st.GetCommits(stats.RepoID, 0)
+	if err != nil || len(rows) != 2 || rows[0].Metrics.Custom["maxFn"] != 5 || rows[1].Metrics.Custom["maxFn"] != 4 {
+		t.Fatalf("short functions: %+v err=%v", rows, err)
+	}
 }
 
 func TestCmdProbeIRStdinRepeatAndItemRatchet(t *testing.T) {
@@ -142,9 +138,17 @@ func TestCmdProbeIRStdinRepeatAndItemRatchet(t *testing.T) {
 
 	// 1. Test cmd probe receiving FileIR JSON on stdin + repeat median denoising
 	if runtime.GOOS != "windows" {
+		for _, cmd := range []string{
+			`echo '{"metrics":{"v":null}}'`, `echo '{"items":{"v":null}}'`,
+			`if test -f flag; then echo '{"items":{"v":{}}}'; else touch flag; echo '{"items":{"v":{"a":1}}}'; fi`,
+		} {
+			if _, _, _, _, _, err := execCmdProbeRepeated(dir, ProbeSpec{Cmd: cmd, Repeat: 2}, nil); err == nil {
+				t.Fatalf("invalid sample accepted: %s", cmd)
+			}
+		}
 		counter := filepath.Join(dir, "n.txt")
 		// Reads stdin to verify CATSCOOP_INPUT=ir & non-empty JSON, emits values 100, 120, 102 across 3 repeats -> median 102
-		script := `cat > "` + filepath.Join(dir, "stdin.json") + `"; n=$(cat "` + counter + `" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "` + counter + `"; case $n in 1) v=100;; 2) v=120;; *) v=102;; esac; printf '{"metrics":{"latMs":%s},"items":{"pkgKB":{"a":50,"b":10}}}' "$v"`
+		script := `test "$CATSCOOP_INPUT" = ir || exit 1; cat > "` + filepath.Join(dir, "stdin.json") + `"; n=$(cat "` + counter + `" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "` + counter + `"; case $n in 1) v=100;; 2) v=120;; *) v=102;; esac; printf '{"metrics":{"latMs":%s},"items":{"pkgKB":{"a":50,"b":10}}}' "$v"`
 		spec := &RepoSpec{
 			Probes: []ProbeSpec{
 				{ID: "noisy", Kind: "cmd", Cmd: script, Input: "ir", Repeat: 3, TimeoutSec: 5, RunOn: "both", Stage: "both"},
@@ -163,7 +167,8 @@ func TestCmdProbeIRStdinRepeatAndItemRatchet(t *testing.T) {
 			t.Fatalf("unexpected items output: metrics=%+v items=%+v", pr.Metrics, pr.Items)
 		}
 		stdinRaw, err := os.ReadFile(filepath.Join(dir, "stdin.json"))
-		if err != nil || !strings.Contains(string(stdinRaw), `"files"`) || !strings.Contains(string(stdinRaw), `"main.go"`) {
+		var input irProbeStdinPayload
+		if err != nil || json.Unmarshal(stdinRaw, &input) != nil || len(input.Files) != 1 || input.Files[0].Path != "main.go" || len(input.Topology.Modules) != 1 || input.Metrics.BizFiles != 1 {
 			t.Fatalf("expected FileIR JSON on stdin, got err=%v raw=%q", err, string(stdinRaw))
 		}
 	}
@@ -273,6 +278,19 @@ func TestCmdProbeIRStdinRepeatAndItemRatchet(t *testing.T) {
 	if got.Limit != 42 || got.BufferPct != 3 || *got.ItemLimit != 25 || got.Items["a"] != 42 || len(got.Items) != 1 {
 		t.Fatalf("unexpected merged custom item cap: %+v", got)
 	}
+	// Without a fallback limit, deleting one entity cannot erase a concurrent tightening.
+	for _, r := range []*Ratchet{base, ours, theirs} {
+		c := r.Custom["pkgKB"]
+		c.ItemLimit = nil
+		r.Custom["pkgKB"] = c
+	}
+	theirs.Custom["pkgKB"].Items["b"] = 35
+	for _, pair := range [][2]*Ratchet{{ours, theirs}, {theirs, ours}} {
+		m, _ := MergeRatchets(base, pair[0], pair[1])
+		if m.Custom["pkgKB"].Items["b"] != 35 {
+			t.Fatalf("lost concurrent cap: %+v", m.Custom)
+		}
+	}
 }
 
 func TestWindowFormulasInspectSchemaAndVerify(t *testing.T) {
@@ -309,6 +327,18 @@ func TestWindowFormulasInspectSchemaAndVerify(t *testing.T) {
 	}
 
 	// Single-point EvalFormula rejects window funcs safely; InspectFormula extracts vars & window flag
+	// Reversed chains have no arbitrary pass limit, and stored formula values cannot shadow a recomputation.
+	chain := []MetricSpec{{Key: "a", Expr: "avg(b,2)"}, {Key: "b", Expr: "c+1"}, {Key: "c", Expr: "d+1"}, {Key: "d", Expr: "e+1"}, {Key: "e", Expr: "bizLoc"}}
+	commits[0].Metrics.Custom["b"] = 900
+	ApplySpecToCommits(commits, &RepoSpec{Metrics: chain})
+	if commits[1].Metrics.Custom["a"] != 113 {
+		t.Fatal(commits[1].Metrics.Custom)
+	}
+	for _, expr := range []string{"delta(bizLoc,0)", "avg(bizLoc,-1)", "avg(bizLoc,1.2)", "base(bizLoc,1)", "prev()"} {
+		if _, _, err := InspectFormula(expr); err == nil {
+			t.Errorf("accepted %s", expr)
+		}
+	}
 	if _, err := EvalFormula("delta(bizLoc, 5)", map[string]float64{"bizLoc": 100}); err == nil {
 		t.Fatal("expected single-point EvalFormula to reject window function")
 	}
@@ -352,12 +382,16 @@ func TestWindowFormulasInspectSchemaAndVerify(t *testing.T) {
 		t.Fatalf("expected ir_query probe to verify deterministic ok, got %+v", rep.Probes)
 	}
 
-	// Verify detects non-deterministic drifting cmd probe
+	// Stable scalar maximum must not hide item drift.
+	if missing, err := VerifyRepoSpec(dir, VerifyOptions{ProbeID: "missing"}); err != nil || missing.ErrorCount != rep.ErrorCount+1 {
+		t.Fatalf("unknown id: %+v %v", missing, err)
+	}
 	if runtime.GOOS != "windows" {
 		flagFile := filepath.Join(dir, "flip.txt")
-		driftCmd := `if [ -f "` + flagFile + `" ]; then echo '{"metrics":{"undeclared":200}}'; else touch "` + flagFile + `"; echo '{"metrics":{"undeclared":100}}'; fi`
+		driftCmd := `if [ -f "` + flagFile + `" ]; then echo '{"items":{"v":{"fixed":200,"moving":80}}}'; else touch "` + flagFile + `"; echo '{"items":{"v":{"fixed":200,"moving":1}}}'; fi`
 		spec2 := `{
   "version": 1,
+  "metrics":[{"key":"v","name":"v","unit":"s","direction":"lower"},{"key":"x","expr":"y+1"},{"key":"y","expr":"x+1"}],
   "probes": [{"id": "drift", "kind": "cmd", "cmd": "` + strings.ReplaceAll(driftCmd, `"`, `\"`) + `"}]
 }`
 		if err := os.WriteFile(filepath.Join(dir, DefaultSpecFile), []byte(spec2), 0o644); err != nil {
@@ -367,8 +401,103 @@ func TestWindowFormulasInspectSchemaAndVerify(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rep2.WarnCount == 0 || rep2.Probes[0].Deterministic || rep2.Probes[0].MaxDriftPct <= 0 {
-			t.Fatalf("expected verify to warn on non-deterministic probe + undeclared metric, got %+v", rep2)
+		if rep2.Passed || rep2.ErrorCount != 1 || rep2.WarnCount == 0 || rep2.Probes[0].Deterministic || rep2.Probes[0].MaxDriftPct <= 0 {
+			t.Fatalf("expected item drift warning and formula cycle error, got %+v", rep2)
+		}
+	}
+}
+
+func TestIRScopeAndLineNumbers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for path, src := range map[string]string{
+		"foo.go":      "package foo\nimport \"os\"\n",
+		"foo_test.go": "package foo\n\nimport \"fmt\"\n",
+		"app.ts":      "\nimport 'react';\n",
+		"App.java":    "package demo;\nimport java.util.List;\nclass App {int n;}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan, err := ScanWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := &RepoSpec{Probes: []ProbeSpec{
+		{ID: "deps", Kind: "dep_guard", Scope: "test", Forbid: []string{"**"}},
+		{ID: "fields", Kind: "ir_query", Field: "classFields"},
+		{ID: "ci", Kind: "ir_query", Stage: "ci"},
+	}}
+	if err := normalizeSpec(spec); err != nil {
+		t.Fatal(err)
+	}
+	run := func() *ProbeRunResult {
+		pr, err := runProbesInternal(dir, spec, "check", "local", scan, irOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pr
+	}
+	pr := run()
+	for _, n := range []int{0, 1, 19, 20, 21} {
+		vals := make([]float64, n)
+		for i := range vals {
+			vals[i] = float64(n - i)
+		}
+		if got := aggregateSamples(vals, "p95"); got != math.Ceil(float64(n)*.95) {
+			t.Fatalf("p95 n=%d got=%v", n, got)
+		}
+	}
+	if len(pr.Findings) != 1 || pr.Findings[0].File != "foo_test.go" || pr.Findings[0].Line != 3 || pr.Metrics["fields"] != 1 || !pr.Runs[2].Skipped {
+		t.Fatalf("scope=test: %+v", pr)
+	}
+	spec.Probes[0].Scope = "biz"
+	pr = run()
+	if len(pr.Findings) != 3 {
+		t.Fatal(pr.Findings)
+	}
+	for _, f := range pr.Findings {
+		if f.Line != 2 {
+			t.Fatal(f)
+		}
+	}
+	for _, cfg := range []string{`{"kind":"ir_query","field":"typo"}`, `{"kind":"dep_guard","forbid":[]}`, `{"kind":"ir_query","agg":"mx"}`} {
+		if err := os.WriteFile(filepath.Join(dir, DefaultSpecFile), []byte(`{"probes":[`+cfg+`]}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ApplyWorkspaceSpec(scan, false, "local"); err == nil {
+			t.Error("accepted", cfg)
+		}
+	}
+}
+
+func TestItemThresholdAndJudgeBoundary(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"lower", "higher"} {
+		sign := 1.
+		if dir == "higher" {
+			sign = -1
+		}
+		th := 30.
+		spec := &RepoSpec{Metrics: []MetricSpec{{Key: "v", Ratchet: true, Direction: dir, Threshold: &th, RatchetBufferPct: 5}}}
+		scan := func(v float64, items map[string]float64) *WorkspaceScan {
+			return &WorkspaceScan{Spec: spec, CustomMetrics: map[string]float64{"v": v}, CustomItems: map[string]map[string]float64{"v": items}}
+		}
+		base := scan(100, map[string]float64{})
+		r := BuildInitialRatchet(base)
+		if EvaluateRatchet(scan(100, map[string]float64{"new": th + sign}), &r).Passed {
+			t.Fatal("empty initial items lost threshold", dir)
+		}
+		base = scan(100, map[string]float64{"old": th + sign*10})
+		r = BuildInitialRatchet(base)
+		for _, d := range []float64{5, 5.01} {
+			cur := scan(100+sign*d, map[string]float64{"old": (th + sign*10) * (1 + sign*d/100)})
+			gate := EvaluateRatchet(cur, &r)
+			judge := EvaluateJudge(base, cur, nil, JudgeOptions{}, "", nil)
+			if gate.Passed != (d == 5) || (judge.Verdict == VerdictReject) == gate.Passed {
+				t.Fatalf("%s d=%v gate=%+v judge=%+v", dir, d, gate, judge)
+			}
 		}
 	}
 }

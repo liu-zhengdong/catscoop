@@ -101,6 +101,22 @@ func MergeRatchetFiles(basePath, oursPath, theirsPath, outPath string) ([]string
 	if err != nil {
 		return nil, fmt.Errorf("读取合并来源 (%s) 失败：%w", theirsPath, err)
 	}
+	// A direction change has no meaningful ordering against an independent
+	// initialization in the opposite direction. Never write a guessed policy.
+	if ours != nil && theirs != nil {
+		for key, a := range ours.Custom {
+			b, ok := theirs.Custom[key]
+			if !ok || (a.Direction == "higher") == (b.Direction == "higher") {
+				continue
+			}
+			if base != nil {
+				if _, ok := base.Custom[key]; ok {
+					continue
+				}
+			}
+			return nil, fmt.Errorf("指标 %q 的棘轮方向冲突，请统一 lower 或 higher", key)
+		}
+	}
 	merged, notes := MergeRatchets(base, ours, theirs)
 	target := outPath
 	if target == "" {
@@ -321,20 +337,34 @@ func mergeCustomMap(base, ours, theirs map[string]CustomRatchetCap, notes *[]str
 			out[k] = tCap
 		default:
 			dir := oCap.Direction
-			if dir == "" {
-				dir = tCap.Direction
-			}
-			if inB && oCap.Direction == bCap.Direction && tCap.Direction != "" {
-				dir = tCap.Direction
+			if dir != tCap.Direction {
+				switch {
+				case inB && dir == bCap.Direction:
+					dir = tCap.Direction
+				case inB && tCap.Direction == bCap.Direction:
+				case dir == "":
+					dir = tCap.Direction
+				case tCap.Direction != "":
+					// Independent, incompatible policy declarations have no stricter direction.
+					dir = "lower"
+					*notes = append(*notes, fmt.Sprintf("custom.%s: 方向冲突，使用默认 lower，请核对指标定义", k))
+				}
 			}
 			lowerStricter := dir != "higher"
+			itemLimit := mergeOptFloat3Way(bCap.ItemLimit, inB, oCap.ItemLimit, tCap.ItemLimit, lowerStricter, "custom."+k+".itemLimit", notes)
+			itemBase := bCap.Items
+			if itemLimit == nil {
+				// Without a fallback threshold, removal loses protection. Keep a concurrent
+				// tightening when one branch removes the entity; drop it if both remove it.
+				itemBase = nil
+			}
 			out[k] = CustomRatchetCap{
 				Direction: dir,
 				Limit:     mergeFloat3Way(bCap.Limit, inB, oCap.Limit, tCap.Limit, lowerStricter, "custom."+k+".limit", notes),
 				Buffer:    mergeFloat3Way(bCap.Buffer, inB, oCap.Buffer, tCap.Buffer, true, "custom."+k+".buffer", notes),
 				BufferPct: mergeFloat3Way(bCap.BufferPct, inB, oCap.BufferPct, tCap.BufferPct, true, "custom."+k+".bufferPct", notes),
-				ItemLimit: mergeOptFloat3Way(bCap.ItemLimit, inB, oCap.ItemLimit, tCap.ItemLimit, lowerStricter, "custom."+k+".itemLimit", notes),
-				Items:     mergeNumericMap(bCap.Items, oCap.Items, tCap.Items, lowerStricter, "custom."+k+".items", notes),
+				ItemLimit: itemLimit,
+				Items:     mergeNumericMap(itemBase, oCap.Items, tCap.Items, lowerStricter, "custom."+k+".items", notes),
 			}
 		}
 	}

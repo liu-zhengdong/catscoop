@@ -3,9 +3,11 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -20,11 +22,11 @@ type BuiltinMetricInfo struct {
 
 // ProbeKindInfo documents a supported probe kind and its key config fields.
 type ProbeKindInfo struct {
-	Kind       string   `json:"kind"`
-	Mode       string   `json:"mode"` // in-memory-ir | filesystem | command
-	Backfill   bool     `json:"backfill"`
-	Desc       string   `json:"desc"`
-	KeyFields  []string `json:"keyFields"`
+	Kind      string   `json:"kind"`
+	Mode      string   `json:"mode"` // in-memory-ir | filesystem | command
+	Backfill  bool     `json:"backfill"`
+	Desc      string   `json:"desc"`
+	KeyFields []string `json:"keyFields"`
 }
 
 // RepoSchema is the machine-readable metric infrastructure catalog exported by `catscoop schema`.
@@ -102,7 +104,7 @@ func BuildRepoSchema(rootDir string) (*RepoSchema, error) {
 		Modules:        mods,
 		BuiltinMetrics: builtinMetricCatalog,
 		IRFields:       IRQueryFields,
-		IRAggs:         []string{"sum", "count", "max", "avg", "p95"},
+		IRAggs:         irAggs,
 		IRGroupBy:      []string{"file", "module"},
 		FormulaFuncs:   []string{"min(a,b,...)", "max(a,b,...)", "abs(x)", "round(x[,digits])", "prev(metric)", "base(metric)", "delta(metric,n)", "avg(metric,n)"},
 		ProbeKinds: []ProbeKindInfo{
@@ -167,14 +169,20 @@ func VerifyRepoSpec(rootDir string, opts VerifyOptions) (*VerifyReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	if opts.Runs <= 0 {
+	if opts.Runs == 0 {
 		opts.Runs = 2
 	}
-	if opts.Runs > 10 {
-		opts.Runs = 10
+	if opts.Runs < 2 || opts.Runs > 10 {
+		return nil, fmt.Errorf("runs 必须在 2 到 10 之间")
 	}
 	if opts.Stage == "" {
 		opts.Stage = "all"
+	}
+	if opts.Stage != "all" && opts.Stage != "local" && opts.Stage != "ci" {
+		return nil, fmt.Errorf("未知 stage %q", opts.Stage)
+	}
+	if math.IsNaN(opts.MaxLocalMs) || math.IsInf(opts.MaxLocalMs, 0) {
+		return nil, fmt.Errorf("max-local-ms 必须是有限数值")
 	}
 	if opts.MaxLocalMs <= 0 {
 		opts.MaxLocalMs = 1000
@@ -205,7 +213,7 @@ func VerifyRepoSpec(rootDir string, opts VerifyOptions) (*VerifyReport, error) {
 	}
 
 	// Build known metric symbol set (normalized lowercase without underscores).
-	normKey := func(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
+
 	knownNorm := map[string]bool{}
 	for _, bm := range builtinMetricCatalog {
 		knownNorm[normKey(bm.Key)] = true
@@ -216,8 +224,8 @@ func VerifyRepoSpec(rootDir string, opts VerifyOptions) (*VerifyReport, error) {
 			addIssue("error", "spec", "metrics 中存在空 key")
 			continue
 		}
-		if _, dup := specByKey[ms.Key]; dup {
-			addIssue("error", "metric:"+ms.Key, "重复定义了同名指标 key")
+		if knownNorm[normKey(ms.Key)] {
+			addIssue("error", "metric:"+ms.Key, "指标 key 与内置或已声明指标重名（忽略大小写和下划线）")
 		}
 		specByKey[ms.Key] = ms
 		knownNorm[normKey(ms.Key)] = true
@@ -242,7 +250,13 @@ func VerifyRepoSpec(rootDir string, opts VerifyOptions) (*VerifyReport, error) {
 		if opts.ProbeID != "" && p.ID != opts.ProbeID {
 			continue
 		}
-		row := verifySingleProbe(absRoot, scan, p, specByKey, opts, emittedKeys)
+		row := verifySingleProbe(absRoot, scan, p, specByKey, opts)
+		for _, key := range slices.Sorted(maps.Keys(row.Metrics)) {
+			if emittedKeys[key] || specByKey[key].Expr != "" {
+				addIssue("error", "probe:"+p.ID, "指标重复产出 "+key)
+			}
+			emittedKeys[key] = true
+		}
 		rep.Probes = append(rep.Probes, row)
 		if row.Status == "error" {
 			rep.ErrorCount++
@@ -255,26 +269,46 @@ func VerifyRepoSpec(rootDir string, opts VerifyOptions) (*VerifyReport, error) {
 		knownNorm[normKey(k)] = true
 	}
 
+	if opts.ProbeID != "" && len(rep.Probes) == 0 {
+		addIssue("error", "spec", "找不到探针 "+opts.ProbeID)
+	}
+	ordered, orderErr := orderedFormulas(spec.Metrics)
+	if orderErr != nil {
+		addIssue("error", "spec", orderErr.Error())
+	}
+	// Propagate history-only dependencies through chains, in declaration-independent order.
+	historyOnly := map[string]bool{}
+	for _, bm := range builtinMetricCatalog {
+		historyOnly[normKey(bm.Key)] = !slices.Contains(bm.AvailableIn, "check")
+	}
+	for _, m := range ordered {
+		refs, win, _ := InspectFormula(m.Expr)
+		for _, ref := range refs {
+			win = win || historyOnly[normKey(ref)]
+		}
+		historyOnly[normKey(m.Key)] = win
+	}
 	// Validate metric formulas & ratchet semantics.
 	for _, ms := range spec.Metrics {
 		if ms.Key == "" {
 			continue
 		}
+		if ms.Ratchet && ms.Expr == "" && !emittedKeys[ms.Key] && opts.ProbeID == "" && opts.Stage == "all" {
+			addIssue("warn", "metric:"+ms.Key, "未采集到该棘轮指标，请核对探针输出")
+		}
 		if ms.Ratchet && ms.Direction == "neutral" {
 			addIssue("error", "metric:"+ms.Key, "ratchet:true 指标的 direction 不能为 neutral（需声明 lower 或 higher）")
 		}
 		if strings.TrimSpace(ms.Expr) != "" {
-			vars, usesWin, fErr := InspectFormula(ms.Expr)
-			if fErr != nil {
-				addIssue("error", "metric:"+ms.Key, fmt.Sprintf("公式语法错误：%v", fErr))
-			} else {
+			vars, _, fErr := InspectFormula(ms.Expr)
+			if fErr == nil {
 				for _, v := range vars {
 					if !knownNorm[normKey(v)] {
 						addIssue("error", "metric:"+ms.Key, fmt.Sprintf("公式引用了未知指标 %q", v))
 					}
 				}
-				if ms.Ratchet && usesWin {
-					addIssue("warn", "metric:"+ms.Key, "含历史窗口函数（prev/base/delta/avg）的派生公式仅在多提交历史曲线求值，单点 catscoop check 不会参与棘轮拦截")
+				if ms.Ratchet && historyOnly[normKey(ms.Key)] {
+					addIssue("warn", "metric:"+ms.Key, "依赖历史数据的公式仅在多提交历史曲线求值，单点 catscoop check 不会参与棘轮拦截")
 				}
 			}
 		}
@@ -300,38 +334,26 @@ func verifySingleProbe(
 	p ProbeSpec,
 	specByKey map[string]MetricSpec,
 	opts VerifyOptions,
-	emittedKeys map[string]bool,
 ) ProbeVerifyRow {
 	row := ProbeVerifyRow{
-		ID:            p.ID,
-		Kind:          p.Kind,
-		Stage:         p.Stage,
-		Status:        "ok",
-		Deterministic: true,
+		ID:     p.ID,
+		Kind:   p.Kind,
+		Stage:  p.Stage,
+		Status: "ok",
 	}
 	if opts.Stage != "all" && p.Stage != "both" && p.Stage != opts.Stage {
 		row.Status = "skipped"
 		row.Issues = append(row.Issues, fmt.Sprintf("已按 stage=%s 跳过（当前 %s）", p.Stage, opts.Stage))
 		return row
 	}
-	if p.Kind == "ir_query" && strings.TrimSpace(p.Field) != "" && !isValidIRField(strings.TrimSpace(p.Field)) {
-		row.Status = "error"
-		row.Issues = append(row.Issues, fmt.Sprintf("未知 ir_query 字段 %q（运行 catscoop schema 查看支持字段）", p.Field))
-		return row
-	}
-	if p.Kind == "dep_guard" && len(p.Forbid) == 0 {
-		row.Status = "error"
-		row.Issues = append(row.Issues, "dep_guard 缺少 forbid 规则列表")
-		return row
-	}
-
 	singleSpec := &RepoSpec{Version: 1, Probes: []ProbeSpec{p}}
-	metricRuns := map[string][]float64{}
+	type sampleKey struct{ metric, entity string }
+	metricRuns := map[sampleKey][]float64{}
 	var totalMs float64
 	var lastRes *ProbeRunResult
 
 	for i := 0; i < opts.Runs; i++ {
-		pr, err := runProbesInternal(absRoot, singleSpec, "all", "all", scan, true)
+		pr, err := runProbesInternal(absRoot, singleSpec, "all", "all", scan, allProbes)
 		if err != nil {
 			row.Status = "error"
 			row.Runs = i + 1
@@ -341,19 +363,34 @@ func verifySingleProbe(
 		if len(pr.Runs) > 0 {
 			totalMs += pr.Runs[0].ElapsedMs
 			if pr.Runs[0].Skipped {
-				row.Status = "skipped"
+				row.Status = "warn"
+				row.Deterministic = false
 				row.Runs = i + 1
 				row.Issues = append(row.Issues, pr.Runs[0].SkipReason)
 				return row
 			}
 		}
+		if lastRes != nil && !sameOutputShape(lastRes.Metrics, lastRes.Items, lastRes.Findings, pr.Metrics, pr.Items, pr.Findings) {
+			row.Status = "error"
+			row.Deterministic = false
+			row.Runs = i + 1
+			row.Issues = append(row.Issues, "连跑时指标、实体集合或发现发生变化")
+			return row
+		}
+		for k, em := range pr.Items {
+			for ent, v := range em {
+				key := sampleKey{k, ent}
+				metricRuns[key] = append(metricRuns[key], v)
+			}
+		}
 		for k, v := range pr.Metrics {
-			metricRuns[k] = append(metricRuns[k], v)
-			emittedKeys[k] = true
+			key := sampleKey{metric: k}
+			metricRuns[key] = append(metricRuns[key], v)
 		}
 		lastRes = pr
 	}
 
+	row.Deterministic = true
 	row.Runs = opts.Runs
 	row.AvgElapsedMs = math.Round((totalMs/float64(opts.Runs))*10) / 10
 	if lastRes != nil {
@@ -367,33 +404,29 @@ func verifySingleProbe(
 	// Check determinism across runs.
 	maxDrift := 0.0
 	var driftedKeys []string
-	for k, vals := range metricRuns {
+	for key, vals := range metricRuns {
 		med := medianFloat(vals)
 		d := sampleSpreadPct(vals, med)
-		if d > maxDrift {
-			maxDrift = d
+		maxDrift = max(maxDrift, d)
+		if d <= 1e-6 {
+			continue
 		}
-		if d > 1e-6 {
-			driftedKeys = append(driftedKeys, k)
+		row.Deterministic = false
+		ms := specByKey[key.metric]
+		if slices.Max(vals)-slices.Min(vals) > effectiveCustomBuffer(med, ms.RatchetBuffer, ms.RatchetBufferPct)+1e-9 {
+			label := key.metric
+			if key.entity != "" {
+				label += "[" + key.entity + "]"
+			}
+			driftedKeys = append(driftedKeys, label)
 		}
 	}
 	row.MaxDriftPct = math.Round(maxDrift*100) / 100
 	if len(driftedKeys) > 0 {
-		row.Deterministic = false
 		sort.Strings(driftedKeys)
-		unprotected := false
-		for _, k := range driftedKeys {
-			ms, ok := specByKey[k]
-			if !ok || (ms.RatchetBuffer == 0 && ms.RatchetBufferPct == 0) {
-				unprotected = true
-			}
-		}
-		if unprotected && p.Repeat <= 1 {
-			row.Status = "warn"
-			row.Issues = append(row.Issues, fmt.Sprintf("连跑 %d 次结果漂移 %.2f%%（%s）：建议配置 repeat: 3 或 ratchetBufferPct", opts.Runs, row.MaxDriftPct, strings.Join(driftedKeys, ", ")))
-		}
+		row.Status = "warn"
+		row.Issues = append(row.Issues, fmt.Sprintf("连跑 %d 次结果漂移 %.2f%%（%s），超过已配置容差", opts.Runs, row.MaxDriftPct, strings.Join(driftedKeys, ", ")))
 	}
-
 	// Check local latency budget.
 	if p.Stage != "ci" && row.AvgElapsedMs > opts.MaxLocalMs {
 		row.Status = "warn"
@@ -401,7 +434,7 @@ func verifySingleProbe(
 	}
 
 	// Check metadata declarations & finding path validity.
-	for k := range row.Metrics {
+	for _, k := range slices.Sorted(maps.Keys(row.Metrics)) {
 		if _, declared := specByKey[k]; !declared {
 			if row.Status == "ok" {
 				row.Status = "warn"
@@ -412,11 +445,11 @@ func verifySingleProbe(
 	if lastRes != nil {
 		badPaths := 0
 		for _, f := range lastRes.Findings {
-			if f.File == "" || f.Line < 1 {
+			if !filepath.IsLocal(f.File) || f.Line < 1 {
 				badPaths++
 				continue
 			}
-			if _, statErr := os.Stat(filepath.Join(absRoot, filepath.FromSlash(f.File))); statErr != nil {
+			if info, statErr := os.Stat(filepath.Join(absRoot, filepath.FromSlash(f.File))); statErr != nil || info.IsDir() {
 				badPaths++
 			}
 		}
@@ -449,7 +482,9 @@ func FormatVerifyReport(rep *VerifyReport, asJSON bool) (string, error) {
 	}
 	for _, pr := range rep.Probes {
 		det := "确定"
-		if !pr.Deterministic {
+		if pr.Status == "error" || pr.Runs < 2 {
+			det = "未验证"
+		} else if !pr.Deterministic {
 			det = fmt.Sprintf("漂移 %.2f%%", pr.MaxDriftPct)
 		}
 		fmt.Fprintf(&b, "  %-7s probe:%s (%s/%s) · %.1fms ×%d · %s · 指标 %d · 实体 %d · 发现 %d\n",
