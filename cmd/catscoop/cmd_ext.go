@@ -268,6 +268,9 @@ func runTargets(args []string) error {
 	noProbes := fs.Bool("no-probes", false, "skip executing custom probes from .catscoop.json")
 	ciMode := fs.Bool("ci", false, "run CI-stage probes")
 	localMode := fs.Bool("local", false, "force local-stage probes")
+	minSeverity := fs.String("min-severity", "info", "minimum severity to include: hard | warn | info")
+	asPrompt := fs.Bool("prompt", false, "output ready-to-feed Agent task prompt with subtraction guidance")
+	exitIfEmpty := fs.Bool("exit-if-empty", false, "exit 1 silently with no stdout when no targets match (cron/schedule gate)")
 	asJSON := fs.Bool("json", false, "output JSON")
 	_ = parseFlexible(fs, args)
 
@@ -292,9 +295,23 @@ func runTargets(args []string) error {
 		ratchet = r
 	}
 	rep := engine.CollectTargets(scan, ratchet, stage, *top)
+	if err := engine.FilterTargetsBySeverity(&rep, scan.Spec, *minSeverity); err != nil {
+		return err
+	}
+	if len(rep.Targets) == 0 && *exitIfEmpty {
+		os.Exit(1)
+	}
 	if *asJSON {
 		b, _ := json.MarshalIndent(rep, "", "  ")
 		fmt.Println(string(b))
+		return nil
+	}
+	if *asPrompt {
+		if len(rep.Targets) == 0 {
+			fmt.Println("当前无满足条件的待治理靶点。")
+			return nil
+		}
+		fmt.Print(engine.FormatTargetsPrompt(rep))
 		return nil
 	}
 	fmt.Printf("CatScoop 进化靶点 Top %d · %s (%.1fms)\n", rep.Total, rep.RootDir, rep.ElapsedMs)
@@ -311,6 +328,11 @@ func runTargets(args []string) error {
 		for _, ev := range t.Evidence {
 			fmt.Printf("      %s\n", ev)
 		}
+	}
+	if len(rep.Hints) > 0 {
+		var hb strings.Builder
+		engine.FormatHintsText(&hb, rep.Hints)
+		fmt.Print("\n" + hb.String())
 	}
 	return nil
 }

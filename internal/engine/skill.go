@@ -19,7 +19,7 @@ CatScoop 内核提供 Go / TypeScript·React / Java 的零编译 AST 底座、Gi
 catscoop schema [dir] --json                        # 第一步必跑：查当前仓真实模块、内置标量、IR 字段与探针菜单
 catscoop query [dir]                                # 查当前结构/自定义指标、实体明细与棘轮余量（JSON）
 catscoop hotspots [dir] --json                      # 查 AST 红线、复杂度病灶、巨石与重复
-catscoop targets [dir] [--top 12] [--json]          # 确定性输出最高杠杆重构靶点
+catscoop targets [dir] [--top 12] [--min-severity hard|warn|info] [--prompt] [--exit-if-empty] [--json] # 确定性输出高杠杆靶点与即用减法提示词
 catscoop judge [dir] --against main [--json]        # 对比基线客观裁决 PROMOTE(0) / REJECT(1) / NOOP(2)
 catscoop check [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
 catscoop ratchet [dir] [--init]                     # 初始化或单向收紧棘轮基线（支持标量与实体级存量豁免）
@@ -67,5 +67,5 @@ catscoop serve [dir]                                # 启动动态工作台（�
 
 1. **改完配置先体检**：新增或调整任何指标/探针后，必跑 ` + "`catscoop probe verify`" + ` 核验公式无误、确定性零漂移（或已配 ` + "`repeat`" + `/` + "`ratchetBufferPct`" + `）、本地探针不拖慢 ` + "`check`" + `。
 2. **只紧不松 & 防多人冲突**：绝不手动调宽 ` + "`.catscoop.ratchet.json`" + ` 躲避红灯；普通开发 PR 对棘轮只读不写，本机多 worktree 并行启用 ` + "`catscoop ratchet install-driver`" + `。
-3. **三步自动演进闭环**：` + "`catscoop targets --json`" + ` 选题 → 独立分支重构并跑通单测 → ` + "`catscoop judge --against main`" + ` 客观裁决（` + "`PROMOTE`" + ` 退出码 0 后合入并 ` + "`catscoop ratchet`" + ` 锁死新高度）。
+3. **三步自动演进与场景引导闭环**：` + "`catscoop check`" + ` / ` + "`targets`" + ` / ` + "`judge`" + ` 在命中腐化问题时会自动附带去重后的减法引导（` + "`.catscoop.json`" + ` 的 ` + "`metrics`" + ` / ` + "`probes`" + ` 支持可选 ` + "`guide`" + ` 字段自定义领域引导，全绿静默零噪音）；定时巡检可直接用 ` + "`catscoop targets --min-severity warn --prompt --exit-if-empty`" + `（无事退出码 1 静默，有事直接吐出可喂给 Agent 的治理提示词），改完跑 ` + "`catscoop judge --against main`" + ` 客观裁决（` + "`PROMOTE`" + ` 退出码 0 后合入并 ` + "`catscoop ratchet`" + ` 锁死新高度）。
 `

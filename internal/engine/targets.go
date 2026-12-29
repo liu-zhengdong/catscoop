@@ -10,11 +10,12 @@ import (
 
 // TargetsReport is the deterministic, prioritized refactoring worklist for Agents and humans.
 type TargetsReport struct {
-	RootDir   string      `json:"root"`
-	Stage     string      `json:"stage"`
-	ElapsedMs float64     `json:"elapsedMs"`
-	Total     int         `json:"total"`
-	Targets   []EvoTarget `json:"targets"`
+	RootDir   string         `json:"root"`
+	Stage     string         `json:"stage"`
+	ElapsedMs float64        `json:"elapsedMs"`
+	Total     int            `json:"total"`
+	Targets   []EvoTarget    `json:"targets"`
+	Hints     []GuidanceHint `json:"hints,omitempty"`
 }
 
 // CollectTargets ranks the highest-leverage anti-rot targets directly from a live WorkspaceScan.
@@ -41,7 +42,7 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 			continue
 		}
 		push(EvoTarget{
-			Kind: "hard-ast", Severity: "hard", Path: f.File, Line: f.Line,
+			Kind: "hard-ast", Rule: f.Rule, Severity: "hard", Path: f.File, Line: f.Line,
 			Reason:   fmt.Sprintf("命中硬红线 [%s]", f.Rule),
 			Evidence: []string{f.Detail},
 		})
@@ -70,7 +71,7 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 		res := EvaluateRatchet(scan, ratchet)
 		for _, v := range res.Violations {
 			push(EvoTarget{
-				Kind: "ratchet-breach", Severity: "hard", Path: v.Target,
+				Kind: "ratchet-breach", Rule: v.Rule, Severity: "hard", Path: v.Target,
 				Reason:   fmt.Sprintf("棘轮超限 [%s]", v.Rule),
 				Evidence: []string{v.Message},
 			})
@@ -98,7 +99,7 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 			push(EvoTarget{
 				Kind: "ratchet-tight", Severity: "warn", Path: tf.path,
 				Reason:   fmt.Sprintf("单文件接近棘轮上限（%d / %d 行）", tf.loc, tf.lim),
-				Evidence: []string{fmt.Sprintf("剩余余量 %d 行，优先按职责拆分", tf.hr)},
+				Evidence: []string{fmt.Sprintf("剩余余量 %d 行，先排查可删旧逻辑或可合并分支，再决定是否按职责拆分", tf.hr)},
 			})
 		}
 		for k, capCfg := range ratchet.Custom {
@@ -114,7 +115,7 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 			}
 			if margin <= math.Max(1, math.Abs(capCfg.Limit)*0.05) {
 				push(EvoTarget{
-					Kind: "custom-tight", Severity: "warn", Path: DefaultSpecFile,
+					Kind: "custom-tight", Rule: "custom-metric:" + k, Severity: "warn", Path: DefaultSpecFile,
 					Reason:   fmt.Sprintf("自定义指标 %s 接近棘轮水位（当前 %.3g）", k, val),
 					Evidence: []string{fmt.Sprintf("方向 %s · 基线 %.3g · 缓冲 %.3g", capCfg.Direction, capCfg.Limit, capCfg.Buffer)},
 				})
@@ -128,7 +129,7 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 			continue
 		}
 		push(EvoTarget{
-			Kind: "warn-ast", Severity: "warn", Path: f.File, Line: f.Line,
+			Kind: "warn-ast", Rule: f.Rule, Severity: "warn", Path: f.File, Line: f.Line,
 			Reason:   fmt.Sprintf("AST 警告 [%s]", f.Rule),
 			Evidence: []string{f.Detail},
 		})
@@ -141,8 +142,12 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 		})
 	}
 	for _, h := range scan.Hotspots {
+		kind := "hotspot"
+		if h.Kind == "state-sprawl" {
+			kind = "state-sprawl"
+		}
 		push(EvoTarget{
-			Kind: "hotspot", Severity: "info", Path: h.Path, Line: h.Line,
+			Kind: kind, Severity: "info", Path: h.Path, Line: h.Line,
 			Reason:   fmt.Sprintf("高复杂度病灶 %s（%s）", h.Symbol, h.Metric),
 			Evidence: []string{fmt.Sprintf("语言 %s · 综合分 %d", h.Lang, h.Score)},
 		})
@@ -154,5 +159,6 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 		ElapsedMs: scan.ElapsedMs,
 		Total:     len(out),
 		Targets:   out,
+		Hints:     BuildTargetHints(scan.Spec, out),
 	}
 }

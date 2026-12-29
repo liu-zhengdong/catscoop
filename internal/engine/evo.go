@@ -39,6 +39,7 @@ type RatchetFileRow struct {
 
 type EvoTarget struct {
 	Kind     string   `json:"kind"` // hard-ast | cycle-module | ratchet-tight | rework-hotspot | conserved-spike
+	Rule     string   `json:"rule,omitempty"`
 	Severity string   `json:"severity"`
 	Path     string   `json:"path"`
 	Line     int      `json:"line,omitempty"`
@@ -241,7 +242,7 @@ func buildEvoReport(
 			continue
 		}
 		pushTarget(EvoTarget{
-			Kind: "hard-ast", Severity: "hard", Path: f.File, Line: f.Line,
+			Kind: "hard-ast", Rule: f.Rule, Severity: "hard", Path: f.File, Line: f.Line,
 			Reason:   fmt.Sprintf("命中 AST 硬红线 [%s]", f.Rule),
 			Evidence: []string{f.Detail},
 		})
@@ -263,7 +264,7 @@ func buildEvoReport(
 			pushTarget(EvoTarget{
 				Kind: "ratchet-tight", Severity: "warn", Path: rf.Path,
 				Reason:   fmt.Sprintf("单文件体积触达/超出棘轮水位（%d / %d 行）", rf.LOC, rf.Limit),
-				Evidence: []string{fmt.Sprintf("余量 %d 行，建议按职责拆解", rf.Headroom)},
+				Evidence: []string{fmt.Sprintf("余量 %d 行，先排查可删旧逻辑或可合并分支，再决定是否按职责拆分", rf.Headroom)},
 			})
 		}
 	}

@@ -23,7 +23,7 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
   - **本机 + 流水线双端合一**：开发者本机 `catscoop check` 毫秒级离线零污染；流水线跑 `catscoop check --ci --format github --base origin/main --summary-file "$GITHUB_STEP_SUMMARY" --push "$CATSCOOP_URL"`，同时给出 PR 行级标红、Markdown 摘要并把指标与 CI 耗时回传团队自托管看板（支持 `CATSCOOP_TOKEN` Bearer 鉴权）。
   - **声明式专属看板**：通过 `.catscoop.json`（或 `.catscoop/views/*.json`）组合 `kpi_strip`、`trend_chart`、`findings`、`hotspots` 原生积木，刷新页面顶栏立刻长出新监控仓。
   - **一键交付 Agent 协议**：`catscoop skill --install` 将共建与 RSI 操作规约写入 `.agents/skills/catscoop/SKILL.md`，任何编码 Agent 读完即会按用户反馈加指标、拼看板、跑棘轮。
-  - **RSI 客观裁决与自动选题**：`catscoop targets` 按确定性优先级挑高杠杆靶点；`catscoop judge --against <ref>` 纯内存扫描基线 commit 与当前工作区逐项对账（防删测试刷分、防拆东墙补西墙），直接给 `PROMOTE (0)` / `REJECT (1)` / `NOOP (2)` 裁决。
+  - **场景化减法引导与客观裁决**：`catscoop check` / `targets` / `judge` 命中腐化问题时自动附带去重后的场景减法引导（平时全绿静默零噪音，`.catscoop.json` 指标与探针支持可选 `guide` 覆盖领域引导）；`catscoop targets --prompt --min-severity warn --exit-if-empty` 无事静默退出（退出码 1）、有事直接吐出可喂给 Agent 或定时任务的治理提示词；`catscoop judge --against <ref>` 纯内存对比基线给出 `PROMOTE (0)` / `REJECT (1)` / `NOOP (2)` 硬裁决。
 - **零编译依赖真 AST + 单向棘轮**：
   - **Go**（`go/parser`）+ **TypeScript·React / Java**（纯 Go `gotreesitter`，零 CGO 交叉编译 macOS / Linux / Windows）；
   - **单向棘轮**：锁定老仓库水位「只许变好、退步硬拦」，内置结构指标与自定义指标共享同一门禁；
@@ -135,8 +135,9 @@ catscoop serve /path/to/go-repo /path/to/java-repo --addr 127.0.0.1:7390
 ### 3. 人机共建：自定义探针、打点与 Agent 协议
 
 ```sh
-# 让 Agent 确定性挑选当前最高杠杆重构靶点
+# 让 Agent 确定性挑选当前最高杠杆重构靶点（或直出即用治理提示词，兼容定时任务无事静默）
 catscoop targets /path/to/repo --json
+catscoop targets /path/to/repo --min-severity warn --prompt --exit-if-empty
 
 # Agent 改完代码后，对比基线做客观裁决（退出码: 0=PROMOTE 1=REJECT 2=NOOP）
 catscoop judge /path/to/repo --against main

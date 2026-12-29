@@ -28,6 +28,7 @@ type CheckReport struct {
 	Metrics      any                `json:"metrics"`
 	Custom       map[string]float64 `json:"custom,omitempty"`
 	Probes       []ProbeRunSummary  `json:"probes,omitempty"`
+	Hints        []GuidanceHint     `json:"hints,omitempty"`
 }
 
 // DiffFilesAgainstBase lists files added/modified compared to baseRef plus uncommitted changes.
@@ -99,6 +100,7 @@ func BuildCheckReport(scan *WorkspaceScan, res GateResult, stage, baseRef string
 		Metrics:      scan.Metrics,
 		Custom:       scan.CustomMetrics,
 		Probes:       scan.ProbeRuns,
+		Hints:        BuildCheckHints(scan.Spec, res, diffFindings),
 	}
 }
 
@@ -144,6 +146,7 @@ func formatCheckText(rep CheckReport) string {
 			fmt.Fprintf(&b, "  DIFF [%s][%s] %s:%d %s\n", strings.ToUpper(string(f.Severity)), f.Rule, f.File, f.Line, f.Detail)
 		}
 	}
+	FormatHintsText(&b, rep.Hints)
 	for _, imp := range rep.Result.Improvements {
 		fmt.Fprintf(&b, "  UP   %s\n", imp)
 	}
@@ -200,6 +203,7 @@ func formatCheckMarkdown(rep CheckReport) string {
 			b.WriteByte('\n')
 		}
 	}
+	FormatHintsMarkdown(&b, rep.Hints)
 	if len(rep.Result.Improvements) > 0 {
 		b.WriteString("### 可收紧棘轮项\n\n")
 		for _, imp := range rep.Result.Improvements {

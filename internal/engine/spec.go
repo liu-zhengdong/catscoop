@@ -60,6 +60,7 @@ type MetricSpec struct {
 	Ratchet          bool     `json:"ratchet,omitempty"`          // enroll metric (and optional items) in ratchet
 	RatchetBuffer    float64  `json:"ratchetBuffer,omitempty"`    // absolute tolerance buffer
 	RatchetBufferPct float64  `json:"ratchetBufferPct,omitempty"` // relative tolerance buffer in percent (e.g. 5 = 5%)
+	Guide            string   `json:"guide,omitempty"`            // optional domain prompt hint emitted when violated
 	Dense            bool     `json:"dense,omitempty"`            // computed automatically for formula/IR-backed metrics
 }
 
@@ -94,6 +95,7 @@ type ProbeSpec struct {
 	TimeoutSec int      `json:"timeoutSec,omitempty"` // Command timeout (default 15s)
 	RunOn      string   `json:"runOn,omitempty"`      // check | scan | both (default: both)
 	Stage      string   `json:"stage,omitempty"`      // local | ci | both (default: both)
+	Guide      string   `json:"guide,omitempty"`      // optional domain prompt hint emitted when triggered
 }
 
 // IsIRProbeKind reports whether a probe evaluates purely in memory from FileIR & OuterTopology.
@@ -201,6 +203,7 @@ func normalizeSpec(spec *RepoSpec) error {
 		m := &spec.Metrics[i]
 		m.Key = strings.TrimSpace(m.Key)
 		m.Expr = strings.TrimSpace(m.Expr)
+		m.Guide = strings.TrimSpace(m.Guide)
 		if m.RatchetBuffer < 0 || m.RatchetBufferPct < 0 {
 			return fmt.Errorf("指标 %s 容差不能为负", m.Key)
 		}
@@ -225,6 +228,7 @@ func normalizeSpec(spec *RepoSpec) error {
 	for i := range spec.Probes {
 		p := &spec.Probes[i]
 		p.ID = strings.TrimSpace(p.ID)
+		p.Guide = strings.TrimSpace(p.Guide)
 		if p.ID == "" {
 			p.ID = fmt.Sprintf("probe-%d", i+1)
 		}

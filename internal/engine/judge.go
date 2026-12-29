@@ -52,9 +52,10 @@ type JudgeReport struct {
 	Regressions   []string     `json:"regressions,omitempty"`
 	Improvements  []string     `json:"improvements,omitempty"`
 	Ratchet       *GateResult  `json:"ratchet,omitempty"`
-	Deltas        []JudgeDelta `json:"deltas"`
-	ChangedFiles  []string     `json:"changedFiles,omitempty"`
-	NewHardIssues int          `json:"newHardIssues,omitempty"`
+	Deltas        []JudgeDelta   `json:"deltas"`
+	ChangedFiles  []string       `json:"changedFiles,omitempty"`
+	NewHardIssues int            `json:"newHardIssues,omitempty"`
+	Hints         []GuidanceHint `json:"hints,omitempty"`
 }
 
 // ScanGitRef scans a historical git ref purely in memory (without checking it out
@@ -302,6 +303,7 @@ func EvaluateJudge(
 	case len(rep.Regressions) > 0:
 		rep.Verdict = VerdictReject
 		rep.Summary = fmt.Sprintf("拒绝合入：存在 %d 项守卫/棘轮退步", len(rep.Regressions))
+		rep.Hints = BuildJudgeHints(curScan.Spec, &rep, addedFindingRules(baseScan.Findings, curScan.Findings))
 	case len(rep.Improvements) > 0:
 		rep.Verdict = VerdictPromote
 		rep.Summary = fmt.Sprintf("准予晋级：零守卫退步，达成 %d 项实质改善", len(rep.Improvements))
@@ -333,6 +335,7 @@ func FormatJudgeReport(rep *JudgeReport, format string) (string, error) {
 		for _, imp := range rep.Improvements {
 			fmt.Fprintf(&b, "  BETTER  %s\n", imp)
 		}
+		FormatHintsText(&b, rep.Hints)
 		if rep.Verdict == VerdictPromote {
 			b.WriteString("  建议：可合入主线并运行 `catscoop ratchet` 单向锁死新水位\n")
 		} else if rep.Verdict == VerdictNoop {
@@ -358,6 +361,7 @@ func FormatJudgeReport(rep *JudgeReport, format string) (string, error) {
 				d.Name, d.Key, fmtNum(d.Base), fmtNum(d.Current), sign, fmtNum(d.Delta), d.Status)
 		}
 		b.WriteByte('\n')
+		FormatHintsMarkdown(&b, rep.Hints)
 		return b.String(), nil
 	default:
 		return "", fmt.Errorf("不支持的输出格式 %q（可选 text | json | markdown）", format)

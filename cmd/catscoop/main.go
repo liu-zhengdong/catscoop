@@ -87,7 +87,7 @@ func printUsage() {
 用法:
   catscoop check    [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
   catscoop judge    [dir] [--against HEAD|main|<sha>] [--format text|json|markdown] [--allow-test-drop]
-  catscoop targets  [dir] [--top 12] [--ci|--local] [--json]
+  catscoop targets  [dir] [--top 12] [--min-severity hard|warn|info] [--prompt] [--exit-if-empty] [--ci|--local] [--json]
   catscoop ratchet  [dir] [--init] | merge <base> <ours> <theirs> [-o out] | install-driver [dir]
   catscoop hotspots [dir] [--top 15] [--lang all|go|ts|java|python|rust|swift] [--json]
   catscoop probe    run|verify [dir] [--stage all|local|ci] [--save] [--runs 2] [--strict] [--json]
