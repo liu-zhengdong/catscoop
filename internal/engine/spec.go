@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	DefaultSpecFile = ".catscoop.json"
-	DefaultViewsDir = ".catscoop/views"
+	DefaultSpecFile  = ".catscoop.json"
+	DefaultViewsDir  = ".catscoop/views"
+	DefaultGuidesDir = ".catscoop/guides"
 )
 
 // RepoSpec is the optional repo-native co-building configuration (.catscoop.json).
-// Agents and teams edit it to compose derived metrics, external probes, and custom views.
+// Agents and teams edit it to compose derived metrics, external probes, custom views, and prompt guides.
 type RepoSpec struct {
 	Version  int                       `json:"version"`
 	Brand    *BrandSpec                `json:"brand,omitempty"`
@@ -28,6 +29,21 @@ type RepoSpec struct {
 	Metrics  []MetricSpec              `json:"metrics,omitempty"`
 	Probes   []ProbeSpec               `json:"probes,omitempty"`
 	Views    []ViewSpec                `json:"views,omitempty"`
+	Guides   []GuideSpec               `json:"guides,omitempty"`
+}
+
+// GuideSpec defines a declarative scenario prompt guidance rule or built-in family override.
+type GuideSpec struct {
+	ID           string   `json:"id"`
+	Title        string   `json:"title,omitempty"`
+	Hint         string   `json:"hint,omitempty"`
+	HintFile     string   `json:"hintFile,omitempty"` // repo-relative markdown/text file
+	On           []string `json:"on,omitempty"`       // check | targets | judge | prompt
+	Match        []string `json:"match,omitempty"`    // rule IDs, target kinds, metric keys or globs
+	Paths        []string `json:"paths,omitempty"`    // file globs matched against changed files or target paths
+	When         string   `json:"when,omitempty"`     // metric condition expression (e.g. "branchDensity > 15.5")
+	Disabled     bool     `json:"disabled,omitempty"` // disable built-in family matching ID
+	ResolvedHint string   `json:"-"`                  // loaded content from Hint or HintFile
 }
 
 // BrandSpec customizes the dashboard title, project icon, and remote repository link.
@@ -133,6 +149,7 @@ type RepoSpecSummary struct {
 	Metrics     []MetricSpec `json:"metrics,omitempty"`
 	Views       []ViewSpec   `json:"views,omitempty"`
 	ProbesCount int          `json:"probesCount"`
+	GuidesCount int          `json:"guidesCount,omitempty"`
 }
 
 // LoadRepoSpec loads optional .catscoop.json and merges any .catscoop/views/*.json files.
@@ -151,48 +168,107 @@ func LoadRepoSpec(rootDir string) (*RepoSpec, bool, error) {
 		return nil, false, err
 	}
 
-	viewsDir := filepath.Join(rootDir, filepath.FromSlash(DefaultViewsDir))
-	if entries, err := os.ReadDir(viewsDir); err == nil {
-		var names []string
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
-				names = append(names, e.Name())
-			}
-		}
-		sort.Strings(names)
-		seenView := map[string]int{}
-		for i, v := range spec.Views {
-			seenView[v.ID] = i
-		}
-		for _, name := range names {
-			raw, err := os.ReadFile(filepath.Join(viewsDir, name))
-			if err != nil {
-				continue
-			}
-			var v ViewSpec
-			if err := json.Unmarshal(raw, &v); err != nil {
-				return nil, true, fmt.Errorf("解析 %s/%s 失败：%w", DefaultViewsDir, name, err)
-			}
+	if loaded, err := mergeDirJSON(rootDir, DefaultViewsDir, &spec.Views,
+		func(v ViewSpec) string { return v.ID },
+		func(v *ViewSpec, stem string) {
 			if strings.TrimSpace(v.ID) == "" {
-				v.ID = strings.TrimSuffix(name, filepath.Ext(name))
+				v.ID = stem
 			}
 			if strings.TrimSpace(v.Title) == "" {
 				v.Title = v.ID
 			}
-			if idx, ok := seenView[v.ID]; ok {
-				spec.Views[idx] = v
-			} else {
-				seenView[v.ID] = len(spec.Views)
-				spec.Views = append(spec.Views, v)
-			}
-			found = true
-		}
+		},
+	); err != nil {
+		return nil, true, err
+	} else if loaded {
+		found = true
 	}
 
+	if loaded, err := mergeDirJSON(rootDir, DefaultGuidesDir, &spec.Guides,
+		func(g GuideSpec) string { return g.ID },
+		func(g *GuideSpec, stem string) {
+			if strings.TrimSpace(g.ID) == "" {
+				g.ID = stem
+			}
+		},
+	); err != nil {
+		return nil, true, err
+	} else if loaded {
+		found = true
+	}
+
+	if err := resolveGuideFiles(rootDir, spec); err != nil {
+		return nil, found, err
+	}
 	if err := normalizeSpec(spec); err != nil {
 		return nil, found, err
 	}
 	return spec, found, nil
+}
+
+func mergeDirJSON[T any](rootDir, relDir string, dst *[]T, idOf func(T) string, fill func(*T, string)) (bool, error) {
+	dir := filepath.Join(rootDir, filepath.FromSlash(relDir))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, nil
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	seen := map[string]int{}
+	for i, item := range *dst {
+		seen[idOf(item)] = i
+	}
+	loaded := false
+	for _, name := range names {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		var item T
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return true, fmt.Errorf("解析 %s/%s 失败：%w", relDir, name, err)
+		}
+		fill(&item, strings.TrimSuffix(name, filepath.Ext(name)))
+		id := idOf(item)
+		if idx, ok := seen[id]; ok {
+			(*dst)[idx] = item
+		} else {
+			seen[id] = len(*dst)
+			*dst = append(*dst, item)
+		}
+		loaded = true
+	}
+	return loaded, nil
+}
+
+func resolveGuideFiles(rootDir string, spec *RepoSpec) error {
+	for i := range spec.Guides {
+		g := &spec.Guides[i]
+		g.Hint = strings.TrimSpace(g.Hint)
+		g.HintFile = strings.TrimSpace(g.HintFile)
+		if g.Hint != "" {
+			g.ResolvedHint = g.Hint
+			continue
+		}
+		if g.Disabled || g.HintFile == "" {
+			continue
+		}
+		rel := filepath.FromSlash(g.HintFile)
+		if !filepath.IsLocal(rel) {
+			return fmt.Errorf("guide %q 的 hintFile 必须是仓库内相对路径：%q", g.ID, g.HintFile)
+		}
+		raw, err := os.ReadFile(filepath.Join(rootDir, rel))
+		if err != nil {
+			return fmt.Errorf("读取 guide %q 的 hintFile %q 失败：%w", g.ID, g.HintFile, err)
+		}
+		g.ResolvedHint = strings.TrimSpace(string(raw))
+	}
+	return nil
 }
 
 func normalizeSpec(spec *RepoSpec) error {
@@ -268,6 +344,50 @@ func normalizeSpec(spec *RepoSpec) error {
 		cleanViews = append(cleanViews, v)
 	}
 	spec.Views = cleanViews
+	return normalizeGuides(spec)
+}
+
+var validGuideEvents = []string{"check", "targets", "judge", "prompt"}
+
+func normalizeGuides(spec *RepoSpec) error {
+	seen := map[string]bool{}
+	for i := range spec.Guides {
+		g := &spec.Guides[i]
+		g.ID = strings.TrimSpace(g.ID)
+		g.Title = strings.TrimSpace(g.Title)
+		g.Hint = strings.TrimSpace(g.Hint)
+		g.HintFile = strings.TrimSpace(g.HintFile)
+		g.When = strings.TrimSpace(g.When)
+		if g.ResolvedHint == "" && g.Hint != "" {
+			g.ResolvedHint = g.Hint
+		}
+		if g.ID == "" {
+			return fmt.Errorf("guides[%d] 缺少 id", i)
+		}
+		if seen[g.ID] {
+			return fmt.Errorf("guide ID 重复 %q", g.ID)
+		}
+		seen[g.ID] = true
+		for j, ev := range g.On {
+			v := strings.ToLower(strings.TrimSpace(ev))
+			if !slices.Contains(validGuideEvents, v) {
+				return fmt.Errorf("guide %q 不支持 on=%q（可选 check|targets|judge|prompt）", g.ID, ev)
+			}
+			g.On[j] = v
+		}
+		for _, pats := range [][]string{g.Match, g.Paths} {
+			for _, pat := range pats {
+				if _, err := path.Match(pat, ""); err != nil || strings.TrimSpace(pat) == "" {
+					return fmt.Errorf("guide %q 包含无效匹配模式 %q", g.ID, pat)
+				}
+			}
+		}
+		if g.When != "" {
+			if _, _, err := InspectCondition(g.When); err != nil {
+				return fmt.Errorf("guide %q 的 when 条件无效：%w", g.ID, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -360,5 +480,6 @@ func (s *RepoSpec) Summary(hasFile bool) RepoSpecSummary {
 		Metrics:     metrics,
 		Views:       s.Views,
 		ProbesCount: len(s.Probes),
+		GuidesCount: len(s.Guides),
 	}
 }

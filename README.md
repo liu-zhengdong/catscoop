@@ -23,7 +23,7 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
   - **本机 + 流水线双端合一**：开发者本机 `catscoop check` 毫秒级离线零污染；流水线跑 `catscoop check --ci --format github --base origin/main --summary-file "$GITHUB_STEP_SUMMARY" --push "$CATSCOOP_URL"`，同时给出 PR 行级标红、Markdown 摘要并把指标与 CI 耗时回传团队自托管看板（支持 `CATSCOOP_TOKEN` Bearer 鉴权）。
   - **声明式专属看板**：通过 `.catscoop.json`（或 `.catscoop/views/*.json`）组合 `kpi_strip`、`trend_chart`、`findings`、`hotspots` 原生积木，刷新页面顶栏立刻长出新监控仓。
   - **一键交付 Agent 协议**：`catscoop skill --install` 将共建与 RSI 操作规约写入 `.agents/skills/catscoop/SKILL.md`，任何编码 Agent 读完即会按用户反馈加指标、拼看板、跑棘轮。
-  - **场景化减法引导与客观裁决**：`catscoop check` / `targets` / `judge` 命中腐化问题时自动附带去重后的场景减法引导（平时全绿静默零噪音，`.catscoop.json` 指标与探针支持可选 `guide` 覆盖领域引导）；`catscoop targets --prompt --min-severity warn --exit-if-empty` 无事静默退出（退出码 1）、有事直接吐出可喂给 Agent 或定时任务的治理提示词；`catscoop judge --against <ref>` 纯内存对比基线给出 `PROMOTE (0)` / `REJECT (1)` / `NOOP (2)` 硬裁决。
+  - **可自定义场景引导提示词与客观裁决**：`catscoop check` / `targets` / `judge` 在命中腐化问题或自定义场景时即时附带去重引导（全绿且无自定义条件命中时零噪音）；在 `.catscoop.json` 的 `guides`（或 `.catscoop/guides/*.json` 与 `hintFile` 外链 Markdown）中可覆写/禁用内置 6 类引导，按 `match`（规则/指标通配符）、`paths`（高危目录 glob）、`when`（指标条件如 `branchDensity > 15.5`）触发，并用 `on: ["prompt"]` 或 `id: "targets-prompt"` 定制 `targets --prompt` 的项目铁律或整段模板；`catscoop targets --prompt --min-severity warn --exit-if-empty` 无事静默退出（退出码 1）、有事直出治理提示词；`catscoop judge --against <ref>` 纯内存对账给出 `PROMOTE (0)` / `REJECT (1)` / `NOOP (2)` 硬裁决。
 - **零编译依赖真 AST + 单向棘轮**：
   - **Go**（`go/parser`）+ **TypeScript·React / Java**（纯 Go `gotreesitter`，零 CGO 交叉编译 macOS / Linux / Windows）；
   - **单向棘轮**：锁定老仓库水位「只许变好、退步硬拦」，内置结构指标与自定义指标共享同一门禁；

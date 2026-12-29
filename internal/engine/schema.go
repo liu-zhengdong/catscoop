@@ -40,9 +40,10 @@ type RepoSchema struct {
 	IRAggs         []string            `json:"irAggs"`
 	IRGroupBy      []string            `json:"irGroupBy"`
 	FormulaFuncs   []string            `json:"formulaFuncs"`
-	ProbeKinds     []ProbeKindInfo     `json:"probeKinds"`
-	ViewBlocks     []string            `json:"viewBlocks"`
-	Configured     RepoSpecSummary     `json:"configured"`
+	ProbeKinds      []ProbeKindInfo     `json:"probeKinds"`
+	ViewBlocks      []string            `json:"viewBlocks"`
+	GuideCategories []GuideCategoryInfo `json:"guideCategories"`
+	Configured      RepoSpecSummary     `json:"configured"`
 }
 
 var builtinMetricCatalog = []BuiltinMetricInfo{
@@ -115,8 +116,9 @@ func BuildRepoSchema(rootDir string) (*RepoSchema, error) {
 			{Kind: "web_entry_gzip", Mode: "filesystem", Backfill: false, Desc: "解析 index.html 入口 JS/CSS 真实 gzip 体积（跳过懒加载 chunk）", KeyFields: []string{"metric", "cssMetric", "paths", "missingOk", "stage", "guide"}},
 			{Kind: "cmd", Mode: "command", Backfill: false, Desc: "任意外部脚本，支持 input:\"ir\" 从 stdin 接收 FileIR+Topology JSON，支持 repeat 多次采样取中位数与 items 实体级棘轮", KeyFields: []string{"cmd", "cmdWin", "input", "repeat", "timeoutSec", "stage", "guide"}},
 		},
-		ViewBlocks: []string{"kpi_strip", "trend_chart", "findings", "hotspots"},
-		Configured: spec.Summary(hasSpec),
+		ViewBlocks:      []string{"kpi_strip", "trend_chart", "findings", "hotspots"},
+		GuideCategories: BuiltinGuideCategories(),
+		Configured:      spec.Summary(hasSpec),
 	}, nil
 }
 
@@ -325,7 +327,46 @@ func VerifyRepoSpec(rootDir string, opts VerifyOptions) (*VerifyReport, error) {
 		}
 	}
 
+	verifyGuides(spec.Guides, knownNorm, historyOnly, addIssue)
 	return rep, nil
+}
+
+func verifyGuides(
+	guides []GuideSpec,
+	knownNorm, historyOnly map[string]bool,
+	addIssue func(sev, scope, msg string),
+) {
+	for _, g := range guides {
+		scope := "guide:" + g.ID
+		if g.Disabled {
+			continue
+		}
+		if g.effectiveHint() == "" && !isBuiltinGuideFamily(g.ID) {
+			addIssue("error", scope, "未配置 hint 或 hintFile（且非内置场景覆写）")
+		}
+		if !g.hasConditions() && !isBuiltinGuideFamily(g.ID) && g.ID != targetsPromptGuide && !g.appliesTo("prompt") {
+			addIssue("warn", scope, "未声明 match/paths/when 且非内置覆写或 prompt 规则，不会被自动触发")
+		}
+		if g.When == "" {
+			continue
+		}
+		vars, usesWin, err := InspectCondition(g.When)
+		if err != nil {
+			addIssue("error", scope, "when 条件语法无效："+err.Error())
+			continue
+		}
+		if usesWin {
+			addIssue("error", scope, "when 条件不支持历史窗口函数（prev/base/delta/avg），请改用单点指标")
+		}
+		for _, v := range vars {
+			nk := normKey(v)
+			if !knownNorm[nk] {
+				addIssue("error", scope, fmt.Sprintf("when 条件引用了未知指标 %q", v))
+			} else if historyOnly[nk] {
+				addIssue("warn", scope, fmt.Sprintf("when 条件引用了历史指标 %q，单点 check/targets/judge 下不可用", v))
+			}
+		}
+	}
 }
 
 func verifySingleProbe(

@@ -232,6 +232,100 @@ func InspectFormula(expr string) (vars []string, usesWindow bool, err error) {
 	return vars, p.usesWindow, nil
 }
 
+type condClause struct {
+	lhs, op, rhs string
+}
+
+var condOps = []string{">=", "<=", "!=", "==", ">", "<"}
+
+func splitCondition(expr string) ([]condClause, error) {
+	parts := strings.Split(strings.TrimSpace(expr), "&&")
+	clauses := make([]condClause, 0, len(parts))
+	for _, raw := range parts {
+		part := strings.TrimSpace(raw)
+		if part == "" {
+			return nil, fmt.Errorf("条件表达式存在空子句 %q", expr)
+		}
+		var matched string
+		idx := -1
+		for _, op := range condOps {
+			if i := strings.Index(part, op); i >= 0 {
+				matched, idx = op, i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil, fmt.Errorf("条件表达式 %q 缺少比较运算符（支持 > >= < <= == !=）", part)
+		}
+		lhs := strings.TrimSpace(part[:idx])
+		rhs := strings.TrimSpace(part[idx+len(matched):])
+		if lhs == "" || rhs == "" {
+			return nil, fmt.Errorf("条件表达式 %q 缺少左值或右值", part)
+		}
+		clauses = append(clauses, condClause{lhs: lhs, op: matched, rhs: rhs})
+	}
+	return clauses, nil
+}
+
+// InspectCondition validates a boolean condition expression (comparison clauses joined by &&)
+// and returns referenced metric variable names and whether window functions are used.
+func InspectCondition(expr string) (vars []string, usesWindow bool, err error) {
+	clauses, err := splitCondition(expr)
+	if err != nil {
+		return nil, false, err
+	}
+	seen := map[string]bool{}
+	for _, c := range clauses {
+		for _, side := range []string{c.lhs, c.rhs} {
+			vs, win, fErr := InspectFormula(side)
+			if fErr != nil {
+				return nil, usesWindow || win, fErr
+			}
+			usesWindow = usesWindow || win
+			for _, v := range vs {
+				seen[v] = true
+			}
+		}
+	}
+	for k := range seen {
+		vars = append(vars, k)
+	}
+	sort.Strings(vars)
+	return vars, usesWindow, nil
+}
+
+var condEvalMap = map[string]func(a, b float64) bool{
+	">=": func(a, b float64) bool { return a >= b-1e-9 },
+	"<=": func(a, b float64) bool { return a <= b+1e-9 },
+	"!=": func(a, b float64) bool { return math.Abs(a-b) > 1e-9 },
+	"==": func(a, b float64) bool { return math.Abs(a-b) <= 1e-9 },
+	">":  func(a, b float64) bool { return a > b+1e-9 },
+	"<":  func(a, b float64) bool { return a < b-1e-9 },
+}
+
+// EvalCondition evaluates a condition expression (e.g. "branchDensity > 15.5 && bizLoc >= 5000")
+// against snapshot metric variables using the safe formula engine.
+func EvalCondition(expr string, vars map[string]float64) (bool, error) {
+	clauses, err := splitCondition(expr)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range clauses {
+		lv, err := EvalFormula(c.lhs, vars)
+		if err != nil {
+			return false, err
+		}
+		rv, err := EvalFormula(c.rhs, vars)
+		if err != nil {
+			return false, err
+		}
+		if !condEvalMap[c.op](lv, rv) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 type exprParser struct {
 	src        string
 	pos        int

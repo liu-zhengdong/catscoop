@@ -10,12 +10,13 @@ import (
 
 // TargetsReport is the deterministic, prioritized refactoring worklist for Agents and humans.
 type TargetsReport struct {
-	RootDir   string         `json:"root"`
-	Stage     string         `json:"stage"`
-	ElapsedMs float64        `json:"elapsedMs"`
-	Total     int            `json:"total"`
-	Targets   []EvoTarget    `json:"targets"`
-	Hints     []GuidanceHint `json:"hints,omitempty"`
+	RootDir   string             `json:"root"`
+	Stage     string             `json:"stage"`
+	ElapsedMs float64            `json:"elapsedMs"`
+	Total     int                `json:"total"`
+	Targets   []EvoTarget        `json:"targets"`
+	Hints     []GuidanceHint     `json:"hints,omitempty"`
+	vars      map[string]float64 `json:"-"`
 }
 
 // CollectTargets ranks the highest-leverage anti-rot targets directly from a live WorkspaceScan.
@@ -153,12 +154,14 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 		})
 	}
 
+	vars := BuiltinSnapshotMetricMap(scan.Metrics, scan.CustomMetrics)
 	return TargetsReport{
 		RootDir:   scan.RootDir,
 		Stage:     stage,
 		ElapsedMs: scan.ElapsedMs,
 		Total:     len(out),
 		Targets:   out,
-		Hints:     BuildTargetHints(scan.Spec, out),
+		Hints:     BuildTargetHints(scan.Spec, out, vars),
+		vars:      vars,
 	}
 }

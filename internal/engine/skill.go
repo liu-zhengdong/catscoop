@@ -60,12 +60,16 @@ catscoop serve [dir]                                # 启动动态工作台（�
 }
 ` + "```" + `
 
-### D. 拼出专属看板（声明式仓位，刷新即出）
-在 ` + "`.catscoop.json`" + ` 的 ` + "`views`" + `（或 ` + "`.catscoop/views/<id>.json`" + `）组合 ` + "`kpi_strip`" + `、` + "`trend_chart`" + `、` + "`findings`" + `、` + "`hotspots`" + `。
+### D. 拼出专属看板与自定义场景引导提示词（刷新/执行即生效）
+- **声明式看板**：在 ` + "`.catscoop.json`" + ` 的 ` + "`views`" + `（或 ` + "`.catscoop/views/<id>.json`" + `）组合 ` + "`kpi_strip`" + `、` + "`trend_chart`" + `、` + "`findings`" + `、` + "`hotspots`" + `。
+- **自定义场景提示词（` + "`guides`" + `）**：在 ` + "`.catscoop.json`" + ` 的 ` + "`guides`" + `（或 ` + "`.catscoop/guides/*.json`" + `）按任意场景定制给 Agent 的引导提示词，支持 ` + "`hint`" + ` 内联文本或 ` + "`hintFile`" + ` 外链仓内 Markdown：
+  - 覆写或关闭内置 6 类引导：` + "`id`" + ` 填内置家族名（查 ` + "`catscoop schema --json`" + ` 的 ` + "`guideCategories`" + `，如 ` + "`size-bloat`" + `、` + "`state-sprawl`" + `）可改文案或设 ` + "`disabled: true`" + `；
+  - 条件触发：按 ` + "`match`" + `（规则/靶点/指标通配符）、` + "`paths`" + `（变动文件或靶点路径 glob）、` + "`when`" + `（指标条件表达式如 ` + "`branchDensity > 15.5`" + `）和 ` + "`on`" + `（` + "`check|targets|judge|prompt`" + `）组合触发；
+  - 定制 ` + "`targets --prompt`" + `：` + "`on: [\"prompt\"]`" + ` 追加本仓协作约束段落；` + "`id: \"targets-prompt\"`" + ` 配合 ` + "`{{root}}`" + `/` + "`{{targets}}`" + `/` + "`{{hints}}`" + `/` + "`{{rules}}`" + ` 占位符可整段覆写 Prompt 模板。
 
 ## 3. 棘轮、体检与 RSI 纪律
 
 1. **改完配置先体检**：新增或调整任何指标/探针后，必跑 ` + "`catscoop probe verify`" + ` 核验公式无误、确定性零漂移（或已配 ` + "`repeat`" + `/` + "`ratchetBufferPct`" + `）、本地探针不拖慢 ` + "`check`" + `。
 2. **只紧不松 & 防多人冲突**：绝不手动调宽 ` + "`.catscoop.ratchet.json`" + ` 躲避红灯；普通开发 PR 对棘轮只读不写，本机多 worktree 并行启用 ` + "`catscoop ratchet install-driver`" + `。
-3. **三步自动演进与场景引导闭环**：` + "`catscoop check`" + ` / ` + "`targets`" + ` / ` + "`judge`" + ` 在命中腐化问题时会自动附带去重后的减法引导（` + "`.catscoop.json`" + ` 的 ` + "`metrics`" + ` / ` + "`probes`" + ` 支持可选 ` + "`guide`" + ` 字段自定义领域引导，全绿静默零噪音）；定时巡检可直接用 ` + "`catscoop targets --min-severity warn --prompt --exit-if-empty`" + `（无事退出码 1 静默，有事直接吐出可喂给 Agent 的治理提示词），改完跑 ` + "`catscoop judge --against main`" + ` 客观裁决（` + "`PROMOTE`" + ` 退出码 0 后合入并 ` + "`catscoop ratchet`" + ` 锁死新高度）。
+3. **三步自动演进与场景引导闭环**：` + "`catscoop check`" + ` / ` + "`targets`" + ` / ` + "`judge`" + ` 会按内置场景与仓内 ` + "`guides`" + `（含 ` + "`metric.guide`" + `/` + "`probe.guide`" + ` 简写）输出去重引导；定时巡检可直接用 ` + "`catscoop targets --min-severity warn --prompt --exit-if-empty`" + `（无事退出码 1 静默，有事直接吐出可喂给 Agent 的治理提示词），改完跑 ` + "`catscoop judge --against main`" + ` 客观裁决（` + "`PROMOTE`" + ` 退出码 0 后合入并 ` + "`catscoop ratchet`" + ` 锁死新高度）。
 `

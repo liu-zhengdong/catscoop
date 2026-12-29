@@ -100,7 +100,7 @@ func BuildCheckReport(scan *WorkspaceScan, res GateResult, stage, baseRef string
 		Metrics:      scan.Metrics,
 		Custom:       scan.CustomMetrics,
 		Probes:       scan.ProbeRuns,
-		Hints:        BuildCheckHints(scan.Spec, res, diffFindings),
+		Hints:        BuildCheckHints(scan, res, changed, diffFindings),
 	}
 }
 

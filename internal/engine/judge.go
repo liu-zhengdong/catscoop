@@ -303,7 +303,6 @@ func EvaluateJudge(
 	case len(rep.Regressions) > 0:
 		rep.Verdict = VerdictReject
 		rep.Summary = fmt.Sprintf("拒绝合入：存在 %d 项守卫/棘轮退步", len(rep.Regressions))
-		rep.Hints = BuildJudgeHints(curScan.Spec, &rep, addedFindingRules(baseScan.Findings, curScan.Findings))
 	case len(rep.Improvements) > 0:
 		rep.Verdict = VerdictPromote
 		rep.Summary = fmt.Sprintf("准予晋级：零守卫退步，达成 %d 项实质改善", len(rep.Improvements))
@@ -311,6 +310,7 @@ func EvaluateJudge(
 		rep.Verdict = VerdictNoop
 		rep.Summary = "原地踏步：零退步但无达到阈值的实质改善"
 	}
+	rep.Hints = BuildJudgeHints(curScan, &rep, addedFindingRules(baseScan.Findings, curScan.Findings))
 	return rep
 }
 

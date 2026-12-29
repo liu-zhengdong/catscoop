@@ -124,8 +124,8 @@ func runSchema(args []string) error {
 	}
 	fmt.Printf("CatScoop Schema · %s\n", sc.RootDir)
 	fmt.Printf("  语言: %v · 外层模块 (%d): %s\n", sc.Langs, len(sc.Modules), strings.Join(sc.Modules, ", "))
-	fmt.Printf("  内置标量: %d 项 · IR 查询字段: %d 项（聚合: %s · 分组: %s）\n",
-		len(sc.BuiltinMetrics), len(sc.IRFields), strings.Join(sc.IRAggs, "|"), strings.Join(sc.IRGroupBy, "|"))
+	fmt.Printf("  内置标量: %d 项 · IR 查询字段: %d 项（聚合: %s · 分组: %s）· 场景引导家族: %d 项\n",
+		len(sc.BuiltinMetrics), len(sc.IRFields), strings.Join(sc.IRAggs, "|"), strings.Join(sc.IRGroupBy, "|"), len(sc.GuideCategories))
 	fmt.Printf("  公式函数: %s\n", strings.Join(sc.FormulaFuncs, "  "))
 	fmt.Println("  探针原语:")
 	for _, pk := range sc.ProbeKinds {
@@ -311,7 +311,7 @@ func runTargets(args []string) error {
 			fmt.Println("当前无满足条件的待治理靶点。")
 			return nil
 		}
-		fmt.Print(engine.FormatTargetsPrompt(rep))
+		fmt.Print(engine.FormatTargetsPrompt(rep, scan.Spec))
 		return nil
 	}
 	fmt.Printf("CatScoop 进化靶点 Top %d · %s (%.1fms)\n", rep.Total, rep.RootDir, rep.ElapsedMs)
