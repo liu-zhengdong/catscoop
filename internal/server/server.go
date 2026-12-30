@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
-	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,9 +39,6 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/repos", s.handleListRepos)
-	mux.HandleFunc("POST /api/repos", s.handleAddRepo)
-	mux.HandleFunc("DELETE /api/repos/{id}", s.handleDeleteRepo)
-	mux.HandleFunc("POST /api/repos/{id}/scan", s.handleScanRepo)
 	mux.HandleFunc("POST /api/repos/{id}/webhook", s.handleWebhook)
 	mux.HandleFunc("GET /api/repos/{id}/overview", s.handleOverview)
 	mux.HandleFunc("GET /api/repos/{id}/icon", s.handleRepoIcon)
@@ -104,6 +99,20 @@ func (s *Server) handleListRepos(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
 
+func preferStr(next, cur string) string {
+	if next != "" {
+		return next
+	}
+	return cur
+}
+
+func applyRepoBrand(repo *store.RepoRecord, spec *engine.RepoSpec) {
+	brand := engine.ResolveRepoBrand(repo.Path, spec)
+	repo.BrandTitle = preferStr(brand.Title, repo.BrandTitle)
+	repo.RepoURL = preferStr(brand.RepoURL, repo.RepoURL)
+	repo.IconPath = preferStr(brand.IconPath, repo.IconPath)
+}
+
 func hydrateRepoIdentity(repo *store.RepoRecord, spec *engine.RepoSpec) {
 	if repo == nil {
 		return
@@ -111,16 +120,7 @@ func hydrateRepoIdentity(repo *store.RepoRecord, spec *engine.RepoSpec) {
 	if spec == nil && repo.Path != "" {
 		spec, _, _ = engine.LoadRepoSpec(repo.Path)
 	}
-	brand := engine.ResolveRepoBrand(repo.Path, spec)
-	if brand.Title != "" {
-		repo.BrandTitle = brand.Title
-	}
-	if brand.RepoURL != "" {
-		repo.RepoURL = brand.RepoURL
-	}
-	if brand.IconPath != "" {
-		repo.IconPath = brand.IconPath
-	}
+	applyRepoBrand(repo, spec)
 	low := strings.ToLower(repo.IconPath)
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
 		repo.IconURL = repo.IconPath
@@ -151,105 +151,6 @@ func (s *Server) handleRepoIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	http.ServeFile(w, r, abs)
-}
-
-func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Path  string `json:"path"`
-		Name  string `json:"name"`
-		Limit int    `json:"limit"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON payload")
-		return
-	}
-	p := strings.TrimSpace(body.Path)
-	if p == "" {
-		writeErr(w, http.StatusBadRequest, "仓库路径不能为空")
-		return
-	}
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, p[2:])
-		}
-	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.IsDir() {
-		writeErr(w, http.StatusBadRequest, "目录不存在或无法访问："+abs)
-		return
-	}
-	if body.Limit <= 0 {
-		body.Limit = 200
-	}
-	stats, err := engine.ScanRepoHistory(s.store, abs, engine.ScanOptions{
-		Name:  body.Name,
-		Limit: body.Limit,
-	})
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	repo, _ := s.store.GetRepo(stats.RepoID)
-	hydrateRepoIdentity(repo, nil)
-	writeJSON(w, http.StatusOK, map[string]any{"repo": repo, "stats": stats})
-}
-
-func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := s.store.DeleteRepo(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
-}
-
-func (s *Server) handleScanRepo(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	repo, err := s.store.GetRepo(id)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if repo == nil {
-		writeErr(w, http.StatusNotFound, "repo not found")
-		return
-	}
-	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 {
-		limit = 200
-	}
-	s.mu.Lock()
-	if s.scanning[id] {
-		s.mu.Unlock()
-		writeErr(w, http.StatusConflict, "scan already in progress")
-		return
-	}
-	s.scanning[id] = true
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.scanning, id)
-		s.mu.Unlock()
-	}()
-
-	stats, err := engine.ScanRepoHistory(s.store, repo.Path, engine.ScanOptions{
-		Name:  repo.Name,
-		Limit: limit,
-		Force: force,
-	})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	updated, _ := s.store.GetRepo(id)
-	hydrateRepoIdentity(updated, nil)
-	writeJSON(w, http.StatusOK, map[string]any{"repo": updated, "stats": stats})
 }
 
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {

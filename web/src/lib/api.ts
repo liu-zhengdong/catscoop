@@ -17,6 +17,11 @@ export const IS_STATIC_MODE = Boolean(
   typeof window !== "undefined" && (window as unknown as { __CATSCOOP_STATIC__?: boolean }).__CATSCOOP_STATIC__,
 );
 
+const STATIC_BUNDLE =
+  typeof window !== "undefined"
+    ? (window as unknown as { __CATSCOOP_BUNDLE__?: Record<string, unknown> }).__CATSCOOP_BUNDLE__
+    : undefined;
+
 const staticHotspotsCache = new Map<string, HotspotsResponse<unknown>>();
 
 function moduleFileSlug(mod: string): string {
@@ -24,6 +29,11 @@ function moduleFileSlug(mod: string): string {
 }
 
 async function reqJSON<T>(url: string, init?: RequestInit): Promise<T> {
+  if (STATIC_BUNDLE) {
+    const hit = STATIC_BUNDLE[url] ?? STATIC_BUNDLE[decodeURIComponent(url)];
+    if (hit !== undefined) return hit as T;
+    throw new Error(`离线报告未包含数据分片：${url}`);
+  }
   const resp = await fetch(url, init);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -36,23 +46,6 @@ export async function fetchRepos(): Promise<RepoRecord[]> {
   const url = IS_STATIC_MODE ? "./data/repos.json" : "/api/repos";
   const res = await reqJSON<{ repos: RepoRecord[] }>(url);
   return res.repos || [];
-}
-
-export async function addRepo(payload: { path: string; name?: string; limit?: number }): Promise<{ repo: RepoRecord }> {
-  return reqJSON("/api/repos", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function deleteRepo(id: string): Promise<void> {
-  await reqJSON(`/api/repos/${encodeURIComponent(id)}`, { method: "DELETE" });
-}
-
-export async function triggerScan(id: string, force = false): Promise<{ repo: RepoRecord }> {
-  const qs = force ? "?force=1" : "";
-  return reqJSON(`/api/repos/${encodeURIComponent(id)}/scan${qs}`, { method: "POST" });
 }
 
 export async function fetchOverview(id: string, range: string): Promise<OverviewResponse> {

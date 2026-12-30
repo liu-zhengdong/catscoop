@@ -107,8 +107,8 @@ function ChartTooltip({ commit, author, m1, m2, alignLeft }: { commit: CommitRow
       <div className="tt-subj">{commit.s}</div>
       <div className="tt-grid mono">
         <div className="tt-kv"><span className="tt-k">{m1.short}</span><span className="tt-v" style={{ color: m1.color }}>{m1.fmt(readCommitMetric(commit, m1.key))}</span></div>
-        <div className="tt-kv"><span className="tt-k">工作集</span><span className="tt-v">{commit.m.wsKB.toFixed(1)} KB</span></div>
-        <div className="tt-kv"><span className="tt-k">认知负荷</span><span className="tt-v">~{commit.m.cogTokK.toFixed(1)}k</span></div>
+        <div className="tt-kv"><span className="tt-k">工作集</span><span className="tt-v">{(commit.m.wsKB ?? 0).toFixed(1)} KB</span></div>
+        <div className="tt-kv"><span className="tt-k">认知负荷</span><span className="tt-v">~{(commit.m.cogTokK ?? 0).toFixed(1)}k</span></div>
         {m2 ? (
           <div className="tt-kv"><span className="tt-k">{m2.short}</span><span className="tt-v" style={{ color: m2.color }}>{m2.fmt(readCommitMetric(commit, m2.key))}</span></div>
         ) : (

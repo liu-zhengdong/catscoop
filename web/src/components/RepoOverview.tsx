@@ -1,16 +1,11 @@
 import { useState } from "react";
-import { Code2, FolderGit2, GitBranch, Plus, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
-import { IS_STATIC_MODE } from "../lib/api";
+import { Code2, FolderGit2, GitBranch, ShieldAlert } from "lucide-react";
 import { fmtDate, fmtInt, fmtK, langColor, langDisplay } from "../lib/metrics";
 import type { RepoRecord } from "../lib/types";
 
 interface RepoOverviewProps {
   repos: RepoRecord[];
-  scanningId: string | null;
   onSelectRepo: (id: string) => void;
-  onRescanRepo: (id: string) => void;
-  onDeleteRepo: (id: string, name: string) => void;
-  onOpenAdd: () => void;
 }
 
 function MiniSparkline({ points, warn }: { points?: number[]; warn: boolean }) {
@@ -59,16 +54,10 @@ function RepoIcon({ repo }: { repo: RepoRecord }) {
 
 function RepoCard({
   repo,
-  scanning,
   onSelect,
-  onRescan,
-  onDelete,
 }: {
   repo: RepoRecord;
-  scanning: boolean;
   onSelect: () => void;
-  onRescan: () => void;
-  onDelete: () => void;
 }) {
   const m = repo.latest;
   const warn = Boolean(m && (m.complexity >= 1.5 || m.hardFindings > 0));
@@ -130,40 +119,12 @@ function RepoCard({
         <span className="mono">
           {repo.defaultBranch}@{(repo.headSha || "").slice(0, 7)} · {repo.commitCount} commits · {fmtDate(repo.updatedAt, true)}
         </span>
-        {!IS_STATIC_MODE && (
-          <div style={{ display: "inline-flex", gap: 4 }} onClick={(e) => e.stopPropagation()}>
-            <button
-              className="icon-btn"
-              title="增量重扫"
-              aria-label={`增量重扫 ${repo.name}`}
-              disabled={scanning}
-              onClick={onRescan}
-            >
-              <RefreshCw size={14} className={scanning ? "spin" : ""} />
-            </button>
-            <button
-              className="icon-btn"
-              title="从工作台移除（不删源码）"
-              aria-label={`移除 ${repo.name}`}
-              onClick={onDelete}
-            >
-              <Trash2 size={14} />
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );
 }
 
-export function RepoOverview({
-  repos,
-  scanningId,
-  onSelectRepo,
-  onRescanRepo,
-  onDeleteRepo,
-  onOpenAdd,
-}: RepoOverviewProps) {
+export function RepoOverview({ repos, onSelectRepo }: RepoOverviewProps) {
   const [langFilter, setLangFilter] = useState<string>("all");
 
   const filtered = repos.filter((r) => {
@@ -220,9 +181,7 @@ export function RepoOverview({
         <div className="seg" role="tablist" aria-label="按语言筛选仓库">
           {[
             { id: "all", label: `全部 (${repos.length})` },
-            { id: "go", label: "Go" },
-            { id: "ts", label: "TS·React" },
-            { id: "java", label: "Java" },
+            ...[...new Set(repos.flatMap((r) => r.langs || []))].map((l) => ({ id: l, label: langDisplay(l) })),
           ].map((opt) => (
             <button
               key={opt.id}
@@ -235,39 +194,20 @@ export function RepoOverview({
             </button>
           ))}
         </div>
-        {!IS_STATIC_MODE && (
-          <button className="pill-btn is-primary" onClick={onOpenAdd}>
-            <Plus size={14} />
-            添加本地仓库
-          </button>
-        )}
       </div>
 
       {filtered.length === 0 ? (
         <div className="card empty-state">
-          <p style={{ margin: "0 0 12px" }}>
+          <p style={{ margin: 0 }}>
             {repos.length === 0
-              ? "工作台还没有监控任何仓库，添加一个本地 Git 仓库即可毫秒级生成 AST 防腐化看板。"
+              ? "当前尚无已扫描仓库，请先在终端运行 `catscoop scan <repo>` 或 `catscoop export <repo> --out report.html`。"
               : "当前语言筛选下没有匹配的仓库。"}
           </p>
-          {repos.length === 0 && (
-            <button className="pill-btn is-primary" onClick={onOpenAdd}>
-              <Plus size={14} />
-              添加第一个仓库
-            </button>
-          )}
         </div>
       ) : (
         <div className="repo-grid">
           {filtered.map((repo) => (
-            <RepoCard
-              key={repo.id}
-              repo={repo}
-              scanning={scanningId === repo.id}
-              onSelect={() => onSelectRepo(repo.id)}
-              onRescan={() => onRescanRepo(repo.id)}
-              onDelete={() => onDeleteRepo(repo.id, repo.name)}
-            />
+            <RepoCard key={repo.id} repo={repo} onSelect={() => onSelectRepo(repo.id)} />
           ))}
         </div>
       )}

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Github, LayoutGrid, Moon, Plus, RefreshCw, Sun } from "lucide-react";
-import { IS_STATIC_MODE } from "../lib/api";
+import { ChevronDown, Github, LayoutGrid, Moon, Sun } from "lucide-react";
 import { fmtDate } from "../lib/metrics";
 import type { CommitMetrics, RepoRecord } from "../lib/types";
 
@@ -13,11 +12,8 @@ interface HeroBannerProps {
   activeRepo: RepoRecord | null;
   latest?: CommitMetrics;
   theme: "light" | "dark";
-  scanning: boolean;
   onSelectRepo: (id: string | null) => void;
   onToggleTheme: () => void;
-  onRescan: () => void;
-  onOpenAdd: () => void;
 }
 
 function HeroBackdrop({ watermarkSrc }: { watermarkSrc: string }) {
@@ -138,17 +134,14 @@ export function HeroBanner({
   activeRepo,
   latest,
   theme,
-  scanning,
   onSelectRepo,
   onToggleTheme,
-  onRescan,
-  onOpenAdd,
 }: HeroBannerProps) {
   const [iconSrc, setIconSrc] = useState(activeRepo?.iconUrl || DEFAULT_ICON);
   useEffect(() => setIconSrc(activeRepo?.iconUrl || DEFAULT_ICON), [activeRepo?.iconUrl, activeRepo?.id]);
 
-  const isWarn = latest ? latest.complexity >= 1.5 || latest.hardFindings > 0 || latest.cycleNodes > 0 : false;
-  const canSwitchRepo = repos.length > 0 && (!IS_STATIC_MODE || repos.length > 1);
+  const isWarn = Boolean(latest && (latest.complexity >= 1.5 || latest.hardFindings > 0 || latest.cycleNodes > 0));
+  const canSwitchRepo = repos.length > 1;
   const titleText = activeRepo ? activeRepo.brandTitle || activeRepo.name : "CatScoop · 铲屎官";
   const repoSlug = activeRepo?.repoUrl ? activeRepo.repoUrl.replace(/^https?:\/\/[^/]+\//, "").replace(/\/$/, "") : "";
 
@@ -219,20 +212,6 @@ export function HeroBanner({
         </div>
 
         <div className="topbar-right">
-          {activeRepo ? (
-            !IS_STATIC_MODE && (
-              <button className="pill-btn" onClick={onRescan} disabled={scanning} title="触发增量扫描">
-                <RefreshCw size={13} className={scanning ? "spin" : ""} />
-                {scanning ? "扫描中…" : "增量扫描"}
-              </button>
-            )
-          ) : !IS_STATIC_MODE ? (
-            <button className="pill-btn" onClick={onOpenAdd}>
-              <Plus size={14} />
-              添加本地仓库
-            </button>
-          ) : null}
-
           {activeRepo?.repoUrl && (
             <a className="icon-btn" href={activeRepo.repoUrl} target="_blank" rel="noopener noreferrer" title="前往代码仓库" aria-label="前往代码仓库">
               <Github size={15} />

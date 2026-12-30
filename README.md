@@ -123,14 +123,17 @@ catscoop_check:
     - ~/.local/bin/catscoop check --ci --base "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-main}" --format markdown
 ```
 
-### 2. 启动多仓自托管工作台（团队内网 / 单机）
+### 2. 导出单文件离线报告（推荐分享）与本机只读预览
 
 ```sh
-# 本机零配置启动；团队内网部署可加 --token 或环境变量 CATSCOOP_TOKEN 保护写入接口
-catscoop serve /path/to/go-repo /path/to/java-repo --addr 127.0.0.1:7390
+# 导出单文件离线 HTML 报告（双击即开，发群/静态托管/笔记页永不挂、零端口、零鉴权）
+catscoop export /path/to/repo --out report.html
+
+# 本机前台只读预览（先开端口再后台扫仓，增删与扫描一律走 CLI）
+catscoop serve /path/to/repo --addr 127.0.0.1:7390
 ```
 
-浏览器打开 `http://127.0.0.1:7390`。修改目标仓库的 `.catscoop.json` 或 `.catscoop/views/*.json` 后刷新即可看到新指标与专属监控仓。
+浏览器打开导出的 `report.html` 或本机预览地址 `http://127.0.0.1:7390`。修改目标仓库的 `.catscoop.json` 或 `.catscoop/views/*.json` 后重新扫描/导出即可看到新指标与专属监控仓。
 
 ### 3. 人机共建：自定义探针、打点与 Agent 协议
 

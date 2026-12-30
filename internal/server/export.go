@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -81,14 +83,21 @@ func overlayCommitMeta(st *store.Store, repo store.RepoRecord, commits []store.C
 	return ciMeasured, spec.Summary(hasSpec)
 }
 
-// ExportStaticSite exports embedded webdist + sliced per-cabin/per-module static JSONs
-// ready for GitHub Pages or any static file server (zero monolithic JSON bloat).
+// ExportStaticSite exports embedded webdist + sliced static JSONs to a directory
+// (for GitHub Pages / static hosting), or into one self-contained offline HTML file
+// when outDir ends with .html / .htm (zero server, double-click or share anywhere).
 func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string) (*ExportStats, error) {
 	absOut, err := filepath.Abs(outDir)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(absOut, "data"), 0o755); err != nil {
+	lowOut := strings.ToLower(absOut)
+	singleFile := strings.HasSuffix(lowOut, ".html") || strings.HasSuffix(lowOut, ".htm")
+	initDir := filepath.Join(absOut, "data")
+	if singleFile {
+		initDir = filepath.Dir(absOut)
+	}
+	if err := os.MkdirAll(initDir, 0o755); err != nil {
 		return nil, err
 	}
 	stats := &ExportStats{
@@ -97,6 +106,8 @@ func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string)
 		ExportedAt: time.Now().Unix(),
 	}
 	var totalBytes int64
+	memFiles := map[string][]byte{}
+	jsonKeys := map[string]bool{}
 	writeFile := func(rel string, data []byte) error {
 		dst := filepath.Join(absOut, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -108,6 +119,21 @@ func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string)
 		stats.FilesCount++
 		totalBytes += int64(len(data))
 		return nil
+	}
+	readFile := func(rel string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(absOut, filepath.FromSlash(rel)))
+	}
+	if singleFile {
+		writeFile = func(rel string, data []byte) error {
+			memFiles[rel] = append([]byte(nil), data...)
+			if strings.HasSuffix(rel, ".json") {
+				jsonKeys[rel] = true
+			}
+			return nil
+		}
+		readFile = func(rel string) ([]byte, error) {
+			return memFiles[rel], nil
+		}
 	}
 	writeJSONFile := func(rel string, v any) (int, error) {
 		b, err := json.Marshal(v)
@@ -163,26 +189,17 @@ func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string)
 	for _, r := range allRepos {
 		if len(wantSet) == 0 || wantSet[r.ID] {
 			spec, _, _ := engine.LoadRepoSpec(r.Path)
-			brand := engine.ResolveRepoBrand(r.Path, spec)
-			if brand.Title != "" {
-				r.BrandTitle = brand.Title
-			}
-			if brand.RepoURL != "" {
-				r.RepoURL = brand.RepoURL
-			}
-			if brand.IconPath != "" {
-				r.IconPath = brand.IconPath
-			}
+			applyRepoBrand(&r, spec)
 			repos = append(repos, r)
 			pub := r
 			pub.Path = r.Name
-			pub.IconURL = exportRepoIcon(r, writeFile)
+			pub.IconURL = exportRepoIcon(r, singleFile, writeFile)
 			publicRepos = append(publicRepos, pub)
 		}
 	}
 	// When exporting a single branded repo, also update exported index.html title & icon-192.png.
 	if len(repos) == 1 {
-		applySingleRepoSiteBrand(absOut, repos[0], publicRepos[0], writeFile)
+		applySingleRepoSiteBrand(repos[0], publicRepos[0], readFile, writeFile)
 	}
 	if _, err := writeJSONFile("data/repos.json", map[string]any{"repos": publicRepos}); err != nil {
 		return nil, err
@@ -195,6 +212,16 @@ func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string)
 			return nil, fmt.Errorf("导出仓库 %s 失败：%w", repo.Name, err)
 		}
 		stats.Repos = append(stats.Repos, meta)
+	}
+
+	if singleFile {
+		doc := assembleSingleFileHTML(memFiles, jsonKeys)
+		if err := os.WriteFile(absOut, doc, 0o644); err != nil {
+			return nil, err
+		}
+		stats.FilesCount = 1
+		stats.TotalKB = float64(len(doc)) / 1024.0
+		return stats, nil
 	}
 
 	stats.TotalKB = float64(totalBytes) / 1024.0
@@ -318,7 +345,7 @@ func exportSingleRepo(
 	}, nil
 }
 
-func exportRepoIcon(repo store.RepoRecord, writeFile func(string, []byte) error) string {
+func exportRepoIcon(repo store.RepoRecord, inlineDataURI bool, writeFile func(string, []byte) error) string {
 	low := strings.ToLower(strings.TrimSpace(repo.IconPath))
 	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
 		return repo.IconPath
@@ -331,6 +358,9 @@ func exportRepoIcon(repo store.RepoRecord, writeFile func(string, []byte) error)
 	if err != nil {
 		return ""
 	}
+	if inlineDataURI {
+		return iconDataURI(ext, raw)
+	}
 	rel := "data/" + repo.ID + "/icon" + ext
 	if err := writeFile(rel, raw); err != nil {
 		return ""
@@ -338,7 +368,63 @@ func exportRepoIcon(repo store.RepoRecord, writeFile func(string, []byte) error)
 	return "./" + rel
 }
 
-func applySingleRepoSiteBrand(absOut string, repo, pub store.RepoRecord, writeFile func(string, []byte) error) {
+var iconMimeTypes = map[string]string{
+	".svg":  "image/svg+xml",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
+	".ico":  "image/x-icon",
+}
+
+func iconDataURI(ext string, raw []byte) string {
+	mime := iconMimeTypes[strings.ToLower(ext)]
+	if mime == "" {
+		mime = "image/png"
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
+}
+
+var (
+	inlineCSSRe = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="\./(assets/[^"]+\.css)"[^>]*>`)
+	inlineJSRe  = regexp.MustCompile(`<script[^>]+src="\./(assets/[^"]+\.js)"[^>]*></script>`)
+	htmlTitleRe = regexp.MustCompile(`<title>[^<]*</title>`)
+	ogTitleRe   = regexp.MustCompile(`<meta property="og:title" content="[^"]*"`)
+)
+
+func inlineAssetTag(doc string, re *regexp.Regexp, files map[string][]byte, openTag, closeTag, escNeedle string) string {
+	return re.ReplaceAllStringFunc(doc, func(tag string) string {
+		if raw, ok := files[re.FindStringSubmatch(tag)[1]]; ok {
+			return openTag + strings.ReplaceAll(string(raw), escNeedle, `<\/`+escNeedle[2:]) + closeTag
+		}
+		return tag
+	})
+}
+
+func assembleSingleFileHTML(files map[string][]byte, jsonKeys map[string]bool) []byte {
+	doc := inlineAssetTag(string(files["index.html"]), inlineCSSRe, files, "<style>", "</style>", "</style")
+	if iconBytes, ok := files["icon-192.png"]; ok {
+		uri := iconDataURI(".png", iconBytes)
+		doc = strings.ReplaceAll(doc, "./icon-192.png", uri)
+		doc = strings.ReplaceAll(doc, "./apple-touch-icon.png", uri)
+	}
+
+	keys := make([]string, 0, len(jsonKeys))
+	for k := range jsonKeys {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	entries := make([]string, 0, len(keys))
+	for _, k := range keys {
+		kb, _ := json.Marshal("./" + k)
+		entries = append(entries, string(kb)+":"+strings.ReplaceAll(string(files[k]), "</", `<\/`))
+	}
+	bundleTag := `<script>window.__CATSCOOP_STATIC__=true;window.__CATSCOOP_BUNDLE__={` + strings.Join(entries, ",") + `};</script>`
+	doc = strings.Replace(doc, `<script>window.__CATSCOOP_STATIC__=true;</script>`, bundleTag, 1)
+	doc = inlineAssetTag(doc, inlineJSRe, files, `<script type="module">`, `</script>`, "</script")
+	return []byte(doc)
+}
+
+func applySingleRepoSiteBrand(repo, pub store.RepoRecord, readFile func(string) ([]byte, error), writeFile func(string, []byte) error) {
 	if abs, ext := engine.ResolveRepoIconFile(repo.Path, repo.IconPath); abs != "" && ext == ".png" {
 		if raw, err := os.ReadFile(abs); err == nil {
 			_ = writeFile("icon-192.png", raw)
@@ -349,25 +435,15 @@ func applySingleRepoSiteBrand(absOut string, repo, pub store.RepoRecord, writeFi
 	if title == "" && iconURL == "" {
 		return
 	}
-	idxPath := filepath.Join(absOut, "index.html")
-	raw, err := os.ReadFile(idxPath)
-	if err != nil {
+	raw, err := readFile("index.html")
+	if err != nil || len(raw) == 0 {
 		return
 	}
 	doc := string(raw)
 	if title != "" {
 		fullTitle := html.EscapeString(title + " · " + pub.Name)
-		if s := strings.Index(doc, "<title>"); s >= 0 {
-			if e := strings.Index(doc[s:], "</title>"); e >= 0 {
-				doc = doc[:s] + "<title>" + fullTitle + "</title>" + doc[s+e+len("</title>"):]
-			}
-		}
-		if s := strings.Index(doc, `<meta property="og:title" content="`); s >= 0 {
-			prefix := s + len(`<meta property="og:title" content="`)
-			if e := strings.Index(doc[prefix:], `"`); e >= 0 {
-				doc = doc[:prefix] + fullTitle + doc[prefix+e:]
-			}
-		}
+		doc = htmlTitleRe.ReplaceAllString(doc, "<title>"+fullTitle+"</title>")
+		doc = ogTitleRe.ReplaceAllString(doc, `<meta property="og:title" content="`+fullTitle+`"`)
 	}
 	if iconURL != "" {
 		escIcon := html.EscapeString(iconURL)
@@ -376,5 +452,5 @@ func applySingleRepoSiteBrand(absOut string, repo, pub store.RepoRecord, writeFi
 		doc = strings.Replace(doc, `href="./apple-touch-icon.png"`, `href="`+escIcon+`"`, 1)
 		doc = strings.Replace(doc, `content="./icon-192.png"`, `content="`+escIcon+`"`, 1)
 	}
-	_ = os.WriteFile(idxPath, []byte(doc), 0o644)
+	_ = writeFile("index.html", []byte(doc))
 }

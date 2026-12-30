@@ -393,7 +393,7 @@ func runJudge(args []string) error {
 
 func runExport(args []string) error {
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
-	outDir := fs.String("out", "dist/health", "output directory for sliced static dashboard")
+	outDir := fs.String("out", "dist/health", "output directory for sliced static site, or *.html for a single offline report")
 	limit := fs.Int("limit", 200, "max first-parent commits to replay when scanning dirs")
 	dbPath := fs.String("data", "", "optional SQLite cache DB (uses temp DB when dirs are given without --data)")
 	benchFile := fs.String("bench-file", "", "optional bench-history.json to import for single exported repo")
