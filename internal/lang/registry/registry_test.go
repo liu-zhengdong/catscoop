@@ -2,6 +2,7 @@ package registry_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/liu-zhengdong/catscoop/internal/lang"
@@ -422,5 +423,39 @@ onUnmounted(() => {
 	}
 	if irI18n.Dup != nil {
 		t.Errorf("expected locale dictionary to skip dup fingerprint, got %+v", irI18n.Dup)
+	}
+}
+
+func TestCRLFNormalizedBytes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{
+		{"", 0},
+		{"a\nb\n", 4},
+		{"a\r\nb\r\n", 4},
+		{"a\r\nb\nc\r", 6},
+		{"\r\r\n", 2},
+	} {
+		if got := lang.LFByteLen([]byte(tc.in)); got != tc.want {
+			t.Errorf("LFByteLen(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	files := []struct {
+		path, src string
+	}{
+		{"a.go", "package a\nfunc F() int {\n\treturn 1\n}\n"},
+		{"a.tsx", "export function App() {\n  return <div />\n}\n"},
+		{"A.java", "class A {\n  int x() { return 1; }\n}\n"},
+		{"OnlyTpl.vue", "<template>\n  <div>hi</div>\n</template>\n"},
+		{"a.py", "def f():\n    return 1\n"},
+	}
+	for _, tc := range files {
+		lf, ok1 := registry.Analyze(tc.path, []byte(tc.src))
+		crlf, ok2 := registry.Analyze(tc.path, []byte(strings.ReplaceAll(tc.src, "\n", "\r\n")))
+		if !ok1 || !ok2 || crlf.Bytes != lf.Bytes || crlf.Bytes != len(tc.src) || crlf.LOC != lf.LOC {
+			t.Errorf("%s: lf=(%dB,%dL) crlf=(%dB,%dL)", tc.path, lf.Bytes, lf.LOC, crlf.Bytes, crlf.LOC)
+		}
 	}
 }

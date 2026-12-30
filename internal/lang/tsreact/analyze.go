@@ -127,19 +127,7 @@ func Analyze(relPath string, src []byte, isTSX bool, isTest bool) lang.FileIR {
 func AnalyzeVue(relPath string, src []byte, isTest bool) lang.FileIR {
 	scriptSrc, isTSX, hasScript := ExtractVueScripts(src)
 	if !hasScript {
-		ir := lang.FileIR{
-			Path:   relPath,
-			Lang:   "vue",
-			Module: ModuleOf(relPath),
-			IsTest: isTest,
-			LOC:    lang.CountLOC(src),
-			Bytes:  len(src),
-		}
-		ir.DebtMarkers, ir.TestSkips = lang.CountDebtMarkers(src, isTest)
-		if !isTest && !lang.IsLocaleDataPath(relPath) {
-			ir.Dup = lang.ExtractDupFingerprint(src)
-		}
-		return ir
+		return lang.InitFileIR(relPath, "vue", ModuleOf(relPath), src, isTest)
 	}
 	return analyzeSource(relPath, src, scriptSrc, "vue", isTSX, isTest)
 }

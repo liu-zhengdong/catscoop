@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"math"
@@ -321,12 +322,20 @@ func execGlobSizeProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string,
 	if strings.TrimSpace(p.Metric) == "" || len(p.Paths) == 0 {
 		return nil, true, "missing metric or paths", nil
 	}
-	matches, totalBytes, err := matchGlobFiles(rootDir, p.Paths)
+	matches, err := matchGlobFiles(rootDir, p.Paths)
 	if err != nil {
 		return nil, false, "", err
 	}
 	if len(matches) == 0 && !p.MissingOK {
 		return nil, true, "no matching files (skipping until built)", nil
+	}
+	var totalBytes int64
+	for _, rel := range matches {
+		sz, err := lfFileSize(filepath.Join(rootDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, false, "", err
+		}
+		totalBytes += sz
 	}
 	val := float64(totalBytes)
 	switch p.Unit {
@@ -344,16 +353,60 @@ func execFileCountProbe(rootDir string, p ProbeSpec) (*ProbeOutput, bool, string
 	if strings.TrimSpace(p.Metric) == "" || len(p.Paths) == 0 {
 		return nil, true, "missing metric or paths", nil
 	}
-	matches, _, err := matchGlobFiles(rootDir, p.Paths)
+	matches, err := matchGlobFiles(rootDir, p.Paths)
 	if err != nil {
 		return nil, false, "", err
 	}
 	return &ProbeOutput{Metrics: map[string]float64{p.Metric: float64(len(matches))}}, false, "", nil
 }
 
+var crlfBytes = []byte{'\r', '\n'}
+
+// lfFileSize returns a file's byte length with CRLF ("\r\n") normalized to LF ("\n")
+// for text files, while preserving raw byte size for binary files (containing NUL).
+func lfFileSize(p string) (int64, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	rawSize := info.Size()
+	if rawSize == 0 {
+		return 0, nil
+	}
+	var buf [32 * 1024]byte
+	var total, crlf int64
+	prevCR := false
+	for {
+		n, readErr := f.Read(buf[:])
+		if n > 0 {
+			chunk := buf[:n]
+			if bytes.IndexByte(chunk, 0) >= 0 {
+				return rawSize, nil
+			}
+			if prevCR && chunk[0] == '\n' {
+				crlf++
+			}
+			crlf += int64(bytes.Count(chunk, crlfBytes))
+			prevCR = chunk[n-1] == '\r'
+			total += int64(n)
+		}
+		if readErr == io.EOF {
+			return total - crlf, nil
+		}
+		if readErr != nil {
+			return 0, readErr
+		}
+	}
+}
+
 // matchGlobFiles resolves relative glob patterns (supporting both * and **).
-func matchGlobFiles(rootDir string, patterns []string) ([]string, int64, error) {
-	seen := map[string]int64{}
+func matchGlobFiles(rootDir string, patterns []string) ([]string, error) {
+	seen := map[string]struct{}{}
 	var walkPatterns []string
 	for _, raw := range patterns {
 		pat := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
@@ -366,7 +419,7 @@ func matchGlobFiles(rootDir string, patterns []string) ([]string, int64, error) 
 		}
 		hits, err := filepath.Glob(filepath.Join(rootDir, filepath.FromSlash(pat)))
 		if err != nil {
-			return nil, 0, fmt.Errorf("invalid glob %q: %w", pat, err)
+			return nil, fmt.Errorf("invalid glob %q: %w", pat, err)
 		}
 		for _, h := range hits {
 			info, err := os.Stat(h)
@@ -377,7 +430,7 @@ func matchGlobFiles(rootDir string, patterns []string) ([]string, int64, error) 
 			if err != nil {
 				continue
 			}
-			seen[filepath.ToSlash(rel)] = info.Size()
+			seen[filepath.ToSlash(rel)] = struct{}{}
 		}
 	}
 	if len(walkPatterns) > 0 {
@@ -399,23 +452,19 @@ func matchGlobFiles(rootDir string, patterns []string) ([]string, int64, error) 
 			relSlash := filepath.ToSlash(rel)
 			for _, pat := range walkPatterns {
 				if matchDoublestar(pat, relSlash) {
-					if info, err := d.Info(); err == nil {
-						seen[relSlash] = info.Size()
-					}
+					seen[relSlash] = struct{}{}
 					break
 				}
 			}
 			return nil
 		})
 	}
-	var names []string
-	var total int64
-	for rel, sz := range seen {
+	names := make([]string, 0, len(seen))
+	for rel := range seen {
 		names = append(names, rel)
-		total += sz
 	}
 	sort.Strings(names)
-	return names, total, nil
+	return names, nil
 }
 
 func matchDoublestar(pattern, target string) bool {

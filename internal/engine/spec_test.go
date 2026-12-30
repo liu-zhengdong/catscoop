@@ -319,3 +319,59 @@ func TestWebEntryGzipProbeAndExtendedRatchets(t *testing.T) {
 		t.Fatalf("unexpected tightened extended ratchet: cnt=%d tight=%+v", cnt, tight)
 	}
 }
+
+func TestCRLFGlobSizeAndWorkspaceRatchet(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// Text file spanning the 32 KiB read chunk boundary with "\r" at byte 32767 and "\n" at byte 32768.
+	lfDoc := strings.Repeat("a", 32*1024-1) + "\n" + strings.Repeat("line\n", 100)
+	crlfDoc := strings.ReplaceAll(lfDoc, "\n", "\r\n")
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(crlfDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Binary file containing both NUL and CRLF (PNG signature) must preserve raw byte size.
+	binPayload := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), []byte("payload\r\n")...)
+	if err := os.WriteFile(filepath.Join(dir, "icon.png"), binPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Source file right below 32 KB in LF, but >32 KB if CRLF bytes were counted.
+	lfGo := "package demo\n" + strings.Repeat("// xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n", 950)
+	crlfGo := strings.ReplaceAll(lfGo, "\n", "\r\n")
+	if len(lfGo) >= 32*1024 || len(crlfGo) <= 32*1024 {
+		t.Fatalf("test fixture sizes out of bracket: lf=%d crlf=%d", len(lfGo), len(crlfGo))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "big.go"), []byte(crlfGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := &RepoSpec{
+		Probes: []ProbeSpec{
+			{ID: "doc-bytes", Kind: "glob_size", Metric: "docB", Paths: []string{"AGENTS.md"}, Unit: "bytes", Stage: "both", RunOn: "both"},
+			{ID: "bin-bytes", Kind: "glob_size", Metric: "binB", Paths: []string{"icon.png"}, Unit: "bytes", Stage: "both", RunOn: "both"},
+		},
+	}
+	normalizeSpec(spec)
+	pr, err := RunProbes(dir, spec, "check", "ci")
+	if err != nil {
+		t.Fatalf("RunProbes error: %v", err)
+	}
+	if int(pr.Metrics["docB"]) != len(lfDoc) {
+		t.Fatalf("glob_size CRLF text = %.0f, want LF len %d (raw %d)", pr.Metrics["docB"], len(lfDoc), len(crlfDoc))
+	}
+	if int(pr.Metrics["binB"]) != len(binPayload) {
+		t.Fatalf("glob_size binary = %.0f, want raw len %d", pr.Metrics["binB"], len(binPayload))
+	}
+
+	scan, err := ScanWorkspace(dir)
+	if err != nil {
+		t.Fatalf("ScanWorkspace error: %v", err)
+	}
+	if got := scan.Files["big.go"].Bytes; got != len(lfGo) {
+		t.Fatalf("ScanWorkspace big.go Bytes = %d, want LF len %d (raw %d)", got, len(lfGo), len(crlfGo))
+	}
+	r := Ratchet{Limits: RatchetLimits{NewFileMaxLOC: 2000, NewFileMaxKB: 32}}
+	if res := EvaluateRatchet(scan, &r); !res.Passed {
+		t.Fatalf("CRLF file under 32 KB LF must pass ratchet, got %+v", res.Violations)
+	}
+}

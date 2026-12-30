@@ -15,7 +15,7 @@ func InitFileIR(relPath, langTag, module string, src []byte, isTest bool) FileIR
 		Module: module,
 		IsTest: isTest,
 		LOC:    CountLOC(src),
-		Bytes:  len(src),
+		Bytes:  LFByteLen(src),
 	}
 	ir.DebtMarkers, ir.TestSkips = CountDebtMarkers(src, isTest)
 	if !isTest && !IsLocaleDataPath(relPath) {

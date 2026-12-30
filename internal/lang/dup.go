@@ -33,6 +33,12 @@ func CountLOC(src []byte) int {
 	return n
 }
 
+// LFByteLen returns the byte length of src with CRLF ("\r\n") normalized to LF ("\n"),
+// keeping byte metrics consistent across Windows autocrlf checkouts and LF git blobs.
+func LFByteLen(src []byte) int {
+	return len(src) - bytes.Count(src, []byte{'\r', '\n'})
+}
+
 func CountDebtMarkers(src []byte, isTest bool) (debt int, skips int) {
 	debt = len(codeDebtRe.FindAllIndex(src, -1))
 	if isTest {

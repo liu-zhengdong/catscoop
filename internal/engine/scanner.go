@@ -484,7 +484,7 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		}
 		if blobs, err := batchReadBlobs(absPath, shas); err == nil {
 			for s, b := range blobs {
-				docSizes[s] = len(b)
+				docSizes[s] = lang.LFByteLen(b)
 			}
 		}
 	}

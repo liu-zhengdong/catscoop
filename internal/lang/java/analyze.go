@@ -456,7 +456,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 		Module: ModuleFromPackage("", relPath),
 		IsTest: isTest,
 		LOC:    lang.CountLOC(src),
-		Bytes:  len(src),
+		Bytes:  lang.LFByteLen(src),
 	}
 	ir.DebtMarkers, ir.TestSkips = lang.CountDebtMarkers(src, isTest)
 	if !isTest {
