@@ -20,16 +20,28 @@ function errMessage(err: unknown, fallback: string): string {
 }
 
 function syncUrlParams(nextRepo: string | null, nextCabin: CabinKey) {
-  const url = new URL(window.location.href);
-  if (nextRepo) {
-    url.searchParams.set("repo", nextRepo);
-    if (nextCabin !== "struct") url.searchParams.set("cabin", nextCabin);
-    else url.searchParams.delete("cabin");
-  } else {
-    url.searchParams.delete("repo");
-    url.searchParams.delete("cabin");
+  try {
+    const url = new URL(window.location.href);
+    if (nextRepo) {
+      url.searchParams.set("repo", nextRepo);
+      if (nextCabin !== "struct") url.searchParams.set("cabin", nextCabin);
+      else url.searchParams.delete("cabin");
+    } else {
+      url.searchParams.delete("repo");
+      url.searchParams.delete("cabin");
+    }
+    window.history.replaceState(null, "", url.toString());
+  } catch {
+    // Sandboxed iframes (about:srcdoc) disallow history.replaceState.
   }
-  window.history.replaceState(null, "", url.toString());
+}
+
+function readSavedTheme(): "light" | "dark" {
+  try {
+    return localStorage.getItem("catscoop-theme") === "dark" ? "dark" : "light";
+  } catch {
+    return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  }
 }
 
 function SiteFooter({ activeRepo, repoCount, ciMeasured }: { activeRepo: RepoRecord | null; repoCount: number; ciMeasured?: number }) {
@@ -201,11 +213,15 @@ export function App() {
   const [compareMetric, setCompareMetric] = useState<NumericMetricKey | null>(null);
   const [authorFilter, setAuthorFilter] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [theme, setTheme] = useState<"light" | "dark">(() => (localStorage.getItem("catscoop-theme") === "dark" ? "dark" : "light"));
+  const [theme, setTheme] = useState<"light" | "dark">(readSavedTheme);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("catscoop-theme", theme);
+    try {
+      localStorage.setItem("catscoop-theme", theme);
+    } catch {
+      // Sandboxed iframes disallow localStorage.
+    }
     document.getElementById("themeColorMeta")?.setAttribute("content", theme === "dark" ? "#100f0e" : "#1b1917");
   }, [theme]);
 

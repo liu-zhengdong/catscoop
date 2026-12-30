@@ -385,10 +385,11 @@ func iconDataURI(ext string, raw []byte) string {
 }
 
 var (
-	inlineCSSRe = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="\./(assets/[^"]+\.css)"[^>]*>`)
-	inlineJSRe  = regexp.MustCompile(`<script[^>]+src="\./(assets/[^"]+\.js)"[^>]*></script>`)
-	htmlTitleRe = regexp.MustCompile(`<title>[^<]*</title>`)
-	ogTitleRe   = regexp.MustCompile(`<meta property="og:title" content="[^"]*"`)
+	inlineCSSRe   = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="\./(assets/[^"]+\.css)"[^>]*>`)
+	inlineJSRe    = regexp.MustCompile(`<script[^>]+src="\./(assets/[^"]+\.js)"[^>]*></script>`)
+	offlineLinkRe = regexp.MustCompile(`<link\b[^>]*(?:https?://|\./favicon)[^>]*>`)
+	htmlTitleRe   = regexp.MustCompile(`<title>[^<]*</title>`)
+	ogTitleRe     = regexp.MustCompile(`<meta property="og:title" content="[^"]*"`)
 )
 
 func inlineAssetTag(doc string, re *regexp.Regexp, files map[string][]byte, openTag, closeTag, escNeedle string) string {
@@ -402,11 +403,7 @@ func inlineAssetTag(doc string, re *regexp.Regexp, files map[string][]byte, open
 
 func assembleSingleFileHTML(files map[string][]byte, jsonKeys map[string]bool) []byte {
 	doc := inlineAssetTag(string(files["index.html"]), inlineCSSRe, files, "<style>", "</style>", "</style")
-	if iconBytes, ok := files["icon-192.png"]; ok {
-		uri := iconDataURI(".png", iconBytes)
-		doc = strings.ReplaceAll(doc, "./icon-192.png", uri)
-		doc = strings.ReplaceAll(doc, "./apple-touch-icon.png", uri)
-	}
+	doc = offlineLinkRe.ReplaceAllString(doc, "")
 
 	keys := make([]string, 0, len(jsonKeys))
 	for k := range jsonKeys {
@@ -421,6 +418,11 @@ func assembleSingleFileHTML(files map[string][]byte, jsonKeys map[string]bool) [
 	bundleTag := `<script>window.__CATSCOOP_STATIC__=true;window.__CATSCOOP_BUNDLE__={` + strings.Join(entries, ",") + `};</script>`
 	doc = strings.Replace(doc, `<script>window.__CATSCOOP_STATIC__=true;</script>`, bundleTag, 1)
 	doc = inlineAssetTag(doc, inlineJSRe, files, `<script type="module">`, `</script>`, "</script")
+	if iconBytes, ok := files["icon-192.png"]; ok {
+		uri := iconDataURI(".png", iconBytes)
+		doc = strings.ReplaceAll(doc, "./icon-192.png", uri)
+		doc = strings.ReplaceAll(doc, "./apple-touch-icon.png", uri)
+	}
 	return []byte(doc)
 }
 
