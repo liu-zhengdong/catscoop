@@ -3,6 +3,7 @@ package tsreact
 import (
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -396,6 +397,16 @@ func (a *tsAnalyzer) walkNode(n *gts.Node) {
 	if t == "call_expression" {
 		a.inspectCall(n)
 	}
+	if !a.isTest && (t == "string" || t == "template_string") {
+		literal := n.Text(a.src)
+		sql := unquote(literal)
+		if strings.HasPrefix(literal, `"`) && strings.Contains(sql, `\`) {
+			if decoded, err := strconv.Unquote(literal); err == nil {
+				sql = decoded
+			}
+		}
+		a.ir.CollectTables(sql)
+	}
 	for i := 0; i < n.ChildCount(); i++ {
 		a.walkNode(n.Child(i))
 	}
@@ -426,6 +437,9 @@ func (a *tsAnalyzer) inspectCall(n *gts.Node) {
 	}
 	if !a.isTest && tsAsyncSignals[short] {
 		a.asyncEntries++
+	}
+	if !a.isTest && fn.Type(a.l) == "member_expression" {
+		a.collectRoute(n, fn)
 	}
 	ln := int(n.StartPoint().Row) + 1
 	if kind, ok := a.hookAliases[short]; ok {
@@ -569,6 +583,7 @@ func analyzeSource(relPath string, fullSrc []byte, parseSrc []byte, langTag stri
 	a.walkImports(root)
 	a.walkNode(root)
 	if !isTest {
+		ir.DeduplicateSurface()
 		a.emitSummaryFindings()
 	}
 	return ir

@@ -7,17 +7,13 @@ import (
 	"go/types"
 	"path"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/liu-zhengdong/catscoop/internal/lang"
 )
 
-var (
-	httpRouteRe   = regexp.MustCompile(`"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^"\r\n]*)"`)
-	createTableRe = regexp.MustCompile(`(?i)(?:^|[\n;])[ \t]*CREATE\s+(?:(?:TEMP|TEMPORARY|VIRTUAL)\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([` + "`" + `"\[]?[A-Za-z_][A-Za-z0-9_]*[` + "`" + `"\]]?)`)
-)
+var httpRouteRe = regexp.MustCompile(`"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^"\r\n]*)"`)
 
 type importAliases struct {
 	regexpNames map[string]bool
@@ -87,7 +83,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 		}
 	} else {
 		ir.TopSymbols, ir.RefSymbols = collectFileSymbols(file)
-		ir.Routes, ir.Tables = extractRoutesAndTables(file)
+		extractRoutesAndTables(file, &ir)
 		collectGoStateSurface(file, &ir, relPath, allowed)
 	}
 	pkgInitLits := collectPkgInitFuncLits(file)
@@ -181,46 +177,21 @@ func collectImports(file *ast.File, fset *token.FileSet) ([]lang.ImportRef, impo
 	return refs, aliases
 }
 
-func extractRoutesAndTables(file *ast.File) ([]string, []string) {
-	routeSet := map[string]bool{}
-	tableSet := map[string]bool{}
+func extractRoutesAndTables(file *ast.File, ir *lang.FileIR) {
 	ast.Inspect(file, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)
 		if !ok || lit.Kind != token.STRING {
 			return true
 		}
 		if m := httpRouteRe.FindStringSubmatch(lit.Value); len(m) == 3 {
-			routeSet[m[1]+" "+m[2]] = true
+			ir.Routes = append(ir.Routes, m[1]+" "+m[2])
 		}
-		unq, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			return true
-		}
-		if strings.Contains(strings.ToUpper(unq), "CREATE") && strings.Contains(strings.ToUpper(unq), "TABLE") {
-			for _, m := range createTableRe.FindAllStringSubmatch(unq, -1) {
-				if len(m) >= 2 {
-					tbl := strings.ToLower(strings.Trim(m[1], "\"`[]"))
-					if tbl != "" {
-						tableSet[tbl] = true
-					}
-				}
-			}
+		if sql, err := strconv.Unquote(lit.Value); err == nil {
+			ir.CollectTables(sql)
 		}
 		return true
 	})
-	return sortedKeys(routeSet), sortedKeys(tableSet)
-}
-
-func sortedKeys(m map[string]bool) []string {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	ir.DeduplicateSurface()
 }
 
 func isStringExpr(e ast.Expr, strVars map[string]bool) bool {

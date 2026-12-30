@@ -1,11 +1,49 @@
 package registry_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/liu-zhengdong/catscoop/internal/lang"
 	"github.com/liu-zhengdong/catscoop/internal/lang/registry"
 )
+
+func TestStaticSurface(t *testing.T) {
+	t.Parallel()
+	const ddl = "/* CREATE TABLE bogus(id); */ -- CREATE TABLE nope(id);\n" +
+		"CREATE TABLE IF NOT EXISTS \"Users\" (id int); create table users (id int);" +
+		"CREATE VIRTUAL TABLE [docs] USING fts5(body); CREATE TEMPORARY TABLE cache AS SELECT 1;" +
+		"INSERT INTO docs VALUES ('; CREATE TABLE fake(x);');"
+	const routes = `
+		app.get("/users", middleware, list).put(/* path */ "/user", save)
+		router.get(["/users", "/me"], list)
+		fastify.post('/users', { schema }, create)
+		userRouter.route('/users/:id').patch(update).delete(remove)
+		app.get('/setting')
+		client.get('/users', options)
+		cache.delete('/users')
+		// app.put('/bogus', save); CREATE TABLE fake(x)
+		const sample = "router.post('/bogus', handler)"
+		db.exec("CREATE TABLE IF NOT EXISTS main.\"Audit\"(id int)")
+		const message = "CREATE TABLE IF NOT EXISTS example syntax"
+	` + "app.get(`/dynamic/${x}`, handler); const ddl = `" + ddl + "`;"
+	for _, file := range []string{"app.ts", "app.js", "app.test.ts", "app.go"} {
+		src := routes
+		wantRoutes := []string{"DELETE /users/:id", "GET /me", "GET /users", "PATCH /users/:id", "POST /users", "PUT /user"}
+		wantTables := []string{"cache", "docs", "main.audit", "users"}
+		switch file {
+		case "app.go":
+			src, wantRoutes = "package app\nconst ddl = `"+ddl+"`", nil
+			wantTables = []string{"cache", "docs", "users"}
+		case "app.test.ts":
+			wantRoutes, wantTables = nil, nil
+		}
+		ir, ok := registry.Analyze(file, []byte(src))
+		if !ok || ir.ParseError != "" || !slices.Equal(ir.Routes, wantRoutes) || !slices.Equal(ir.Tables, wantTables) {
+			t.Errorf("%s: %s routes %v tables %v", file, ir.ParseError, ir.Routes, ir.Tables)
+		}
+	}
+}
 
 func hasRule(findings []lang.Finding, rule string) bool {
 	for _, f := range findings {

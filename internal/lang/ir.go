@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 9
+const AnalyzerVersion = 10
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family so cross-file imports (.ts <-> .vue <-> .js <-> .ets) unify cleanly.

@@ -50,7 +50,7 @@ var builtinMetricCatalog = []BuiltinMetricInfo{
 	{Key: "complexity", Name: "系统综合复杂度指数", Direction: "lower", AvailableIn: []string{"history"}},
 	{Key: "surface", Name: "公共表面积（路由+表）", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "routes", Name: "HTTP 路由总数", Direction: "lower", AvailableIn: []string{"check", "history"}},
-	{Key: "tables", Name: "数据表/实体总数", Direction: "lower", AvailableIn: []string{"check", "history"}},
+	{Key: "tables", Name: "数据表/实体声明数（模块内去重）", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "branches", Name: "业务控制流分支数", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "depEdges", Name: "细粒度依赖边数", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "bizFiles", Name: "业务文件数", Direction: "neutral", AvailableIn: []string{"check"}},

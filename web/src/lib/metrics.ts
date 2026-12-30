@@ -218,7 +218,7 @@ export const COMPLEXITY_FACTORS: MetricDef[] = [
     key: "surface",
     name: "公共表面积",
     short: "公共表面积",
-    desc: "暴露 HTTP 路由 + 数据表/实体总数（无法通过拆文件隐藏）",
+    desc: "按方法和路径去重的路由数，加上各模块内去重的表和实体声明数",
     color: "var(--purple)",
     higherIsWorse: true,
     fmt: fmtInt,
