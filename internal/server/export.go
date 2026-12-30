@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -207,7 +209,7 @@ func ExportStaticSite(st *store.Store, outDir, version string, repoIDs []string)
 
 	// 3. Export sliced JSON files per repo (never bundling topology/perf/hotspots into overview)
 	for i, repo := range repos {
-		meta, err := exportSingleRepo(st, repo, publicRepos[i], writeFile, writeJSONFile)
+		meta, err := exportSingleRepo(st, repo, publicRepos[i], singleFile, writeFile, writeJSONFile)
 		if err != nil {
 			return nil, fmt.Errorf("导出仓库 %s 失败：%w", repo.Name, err)
 		}
@@ -235,6 +237,7 @@ func exportSingleRepo(
 	st *store.Store,
 	repo store.RepoRecord,
 	publicRepo store.RepoRecord,
+	singleFile bool,
 	writeFile func(string, []byte) error,
 	writeJSONFile func(string, any) (int, error),
 ) (ExportRepoMeta, error) {
@@ -262,10 +265,14 @@ func exportSingleRepo(
 	benchRecs, _ := st.ListBenchRecords(repo.ID)
 
 	var ov180Bytes int
-	for _, win := range []struct {
+	windows := []struct {
 		name string
 		n    int
-	}{{"60", 60}, {"180", 180}, {"all", 0}} {
+	}{{"60", 60}, {"all", 0}, {"180", 180}}
+	if singleFile {
+		windows = windows[1:2]
+	}
+	for _, win := range windows {
 		slice := allCommits
 		if win.n > 0 && len(slice) > win.n {
 			slice = slice[len(slice)-win.n:]
@@ -282,9 +289,7 @@ func exportSingleRepo(
 		if err != nil {
 			return ExportRepoMeta{}, err
 		}
-		if win.name == "180" {
-			ov180Bytes = sz
-		}
+		ov180Bytes = sz
 	}
 
 	if snap != nil {
@@ -387,7 +392,7 @@ func iconDataURI(ext string, raw []byte) string {
 var (
 	inlineCSSRe   = regexp.MustCompile(`<link[^>]+rel="stylesheet"[^>]+href="\./(assets/[^"]+\.css)"[^>]*>`)
 	inlineJSRe    = regexp.MustCompile(`<script[^>]+src="\./(assets/[^"]+\.js)"[^>]*></script>`)
-	offlineLinkRe = regexp.MustCompile(`<link\b[^>]*(?:https?://|\./favicon)[^>]*>`)
+	offlineLinkRe = regexp.MustCompile(`<link\b[^>]*(?:https?://|\./favicon|\./apple-touch-icon)[^>]*>`)
 	htmlTitleRe   = regexp.MustCompile(`<title>[^<]*</title>`)
 	ogTitleRe     = regexp.MustCompile(`<meta property="og:title" content="[^"]*"`)
 )
@@ -413,16 +418,21 @@ func assembleSingleFileHTML(files map[string][]byte, jsonKeys map[string]bool) [
 	entries := make([]string, 0, len(keys))
 	for _, k := range keys {
 		kb, _ := json.Marshal("./" + k)
-		entries = append(entries, string(kb)+":"+strings.ReplaceAll(string(files[k]), "</", `<\/`))
+		entries = append(entries, string(kb)+":"+string(files[k]))
 	}
-	bundleTag := `<script>window.__CATSCOOP_STATIC__=true;window.__CATSCOOP_BUNDLE__={` + strings.Join(entries, ",") + `};</script>`
+	var gzBuf bytes.Buffer
+	gz, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+	_, _ = gz.Write([]byte("{" + strings.Join(entries, ",") + "}"))
+	_ = gz.Close()
+
+	iconAssign := ""
+	if iconBytes, ok := files["icon-192.png"]; ok {
+		ib, _ := json.Marshal(iconDataURI(".png", iconBytes))
+		iconAssign = "window.__CATSCOOP_ICON__=" + string(ib) + ";"
+	}
+	bundleTag := `<script>window.__CATSCOOP_STATIC__=true;` + iconAssign + `window.__CATSCOOP_BUNDLE_GZ__="` + base64.StdEncoding.EncodeToString(gzBuf.Bytes()) + `";</script>`
 	doc = strings.Replace(doc, `<script>window.__CATSCOOP_STATIC__=true;</script>`, bundleTag, 1)
 	doc = inlineAssetTag(doc, inlineJSRe, files, `<script type="module">`, `</script>`, "</script")
-	if iconBytes, ok := files["icon-192.png"]; ok {
-		uri := iconDataURI(".png", iconBytes)
-		doc = strings.ReplaceAll(doc, "./icon-192.png", uri)
-		doc = strings.ReplaceAll(doc, "./apple-touch-icon.png", uri)
-	}
 	return []byte(doc)
 }
 

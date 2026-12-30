@@ -1,7 +1,11 @@
 package server_test
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -436,7 +440,24 @@ func TestExportStaticSiteSlicedOutput(t *testing.T) {
 		t.Fatalf("unexpected single-file export stats=%+v err=%v", expSingle, err)
 	}
 	sDoc := string(rawSingle)
-	if !strings.Contains(sDoc, "__CATSCOOP_BUNDLE__=") || !strings.Contains(sDoc, `"./data/repos.json"`) || strings.Contains(sDoc, `src="./assets/`) {
-		t.Fatalf("single-file HTML missing inlined bundle/assets")
+	const marker = `window.__CATSCOOP_BUNDLE_GZ__="`
+	idx := strings.Index(sDoc, marker)
+	if idx < 0 || strings.Contains(sDoc, `src="./assets/`) {
+		t.Fatalf("single-file HTML missing inlined gzip bundle/assets")
+	}
+	b64 := sDoc[idx+len(marker):]
+	b64 = b64[:strings.IndexByte(b64, '"')]
+	gzBytes, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatalf("invalid bundle base64: %v", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gzBytes))
+	if err != nil {
+		t.Fatalf("invalid bundle gzip: %v", err)
+	}
+	plain, _ := io.ReadAll(zr)
+	_ = zr.Close()
+	if !strings.Contains(string(plain), `"./data/repos.json"`) {
+		t.Fatalf("decompressed bundle missing ./data/repos.json")
 	}
 }

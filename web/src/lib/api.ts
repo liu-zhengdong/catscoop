@@ -13,14 +13,27 @@ import type {
   SubsystemGrowthItem,
 } from "./types";
 
-export const IS_STATIC_MODE = Boolean(
-  typeof window !== "undefined" && (window as unknown as { __CATSCOOP_STATIC__?: boolean }).__CATSCOOP_STATIC__,
-);
+const win = (typeof window !== "undefined" ? window : {}) as {
+  __CATSCOOP_STATIC__?: boolean;
+  __CATSCOOP_ICON__?: string;
+  __CATSCOOP_BUNDLE_GZ__?: string;
+};
 
-const STATIC_BUNDLE =
-  typeof window !== "undefined"
-    ? (window as unknown as { __CATSCOOP_BUNDLE__?: Record<string, unknown> }).__CATSCOOP_BUNDLE__
-    : undefined;
+export const IS_STATIC_MODE = Boolean(win.__CATSCOOP_STATIC__);
+export const DEFAULT_ICON = win.__CATSCOOP_ICON__ || "./icon-192.png";
+const BUNDLE_GZ = win.__CATSCOOP_BUNDLE_GZ__;
+
+const WINDOW_LIMITS: Record<string, number> = { "60": 60, "180": 180 };
+
+let bundlePromise: Promise<Record<string, unknown>> | null = null;
+function loadStaticBundle(): Promise<Record<string, unknown>> {
+  if (!bundlePromise) {
+    const bytes = Uint8Array.from(atob(BUNDLE_GZ || ""), (c) => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    bundlePromise = new Response(stream).json();
+  }
+  return bundlePromise;
+}
 
 const staticHotspotsCache = new Map<string, HotspotsResponse<unknown>>();
 
@@ -29,8 +42,9 @@ function moduleFileSlug(mod: string): string {
 }
 
 async function reqJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  if (STATIC_BUNDLE) {
-    const hit = STATIC_BUNDLE[url] ?? STATIC_BUNDLE[decodeURIComponent(url)];
+  if (BUNDLE_GZ) {
+    const bundle = await loadStaticBundle();
+    const hit = bundle[url] ?? bundle[decodeURIComponent(url)];
     if (hit !== undefined) return hit as T;
     throw new Error(`离线报告未包含数据分片：${url}`);
   }
@@ -49,11 +63,16 @@ export async function fetchRepos(): Promise<RepoRecord[]> {
 }
 
 export async function fetchOverview(id: string, range: string): Promise<OverviewResponse> {
-  if (IS_STATIC_MODE) {
-    const r = range === "60" || range === "all" ? range : "180";
+  if (!IS_STATIC_MODE) {
+    return reqJSON(`/api/repos/${encodeURIComponent(id)}/overview?range=${encodeURIComponent(range)}`);
+  }
+  const r = range === "60" || range === "all" ? range : "180";
+  if (!BUNDLE_GZ) {
     return reqJSON(`./data/${encodeURIComponent(id)}/overview-${r}.json`);
   }
-  return reqJSON(`/api/repos/${encodeURIComponent(id)}/overview?range=${encodeURIComponent(range)}`);
+  const ov = await reqJSON<OverviewResponse>(`./data/${encodeURIComponent(id)}/overview-all.json`);
+  const limit = WINDOW_LIMITS[r];
+  return limit ? { ...ov, commits: ov.commits.slice(-limit) } : ov;
 }
 
 export async function fetchOuterTopology(id: string): Promise<OuterTopology> {

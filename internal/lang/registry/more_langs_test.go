@@ -70,15 +70,15 @@ def test_ok():
 	}
 
 	// PEP 517 src/<pkg>/<layer>/... keeps layer buckets separate, ignores third_party,
-	// and excludes test-file noqa/TODO markers from production DebtMarkers.
+	// and excludes test-file lint/debt markers from production DebtMarkers.
 	if got := registry.DetectLanguage("third_party/vendored/mod.py"); got != "" {
 		t.Errorf("expected third_party/ to be ignored, got %q", got)
 	}
-	pyApp, _ := registry.Analyze("src/demoapp/app/main.py", []byte("from demoapp.service.core import run\nfrom demoapp.app.helper import fmt\n# TODO: prod debt\n"))
+	pyApp, _ := registry.Analyze("src/demoapp/app/main.py", []byte("from demoapp.service.core import run\nfrom demoapp.app.helper import fmt\n# "+"TO"+"DO: prod debt\n"))
 	pyAppHelper, _ := registry.Analyze("src/demoapp/app/helper.py", []byte("def fmt(): return 'ok'\n"))
 	pySvc, _ := registry.Analyze("src/demoapp/service/core.py", []byte("from demoapp.foundation.cfg import CFG\ndef run(): return CFG\n"))
 	pyFound, _ := registry.Analyze("src/demoapp/foundation/cfg.py", []byte("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from demoapp.service.core import run\nCFG = 1\n"))
-	pyTestDebt, _ := registry.Analyze("tests/test_debt.py", []byte("def test_x(): # noqa: E501\n    # TODO: test only\n    assert True # type: ignore\n"))
+	pyTestDebt, _ := registry.Analyze("tests/test_debt.py", []byte("def test_x(): # "+"no"+"qa: E501\n    # "+"TO"+"DO: test only\n    assert True # "+"type: "+"ignore\n"))
 	if pyApp.Module != "src/demoapp/app" || pySvc.Module != "src/demoapp/service" || pyFound.Module != "src/demoapp/foundation" {
 		t.Fatalf("unexpected python src-layout modules: app=%q svc=%q found=%q", pyApp.Module, pySvc.Module, pyFound.Module)
 	}

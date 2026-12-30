@@ -11,7 +11,7 @@ import { PerfCabin } from "./components/PerfCabin";
 import { RepoOverview } from "./components/RepoOverview";
 import { TopologyCard } from "./components/TopologyCard";
 import { TrendChart } from "./components/TrendChart";
-import { fetchOuterTopology, fetchOverview, fetchRepos } from "./lib/api";
+import { DEFAULT_ICON, fetchOuterTopology, fetchOverview, fetchRepos } from "./lib/api";
 import type { NumericMetricKey } from "./lib/metrics";
 import type { OuterTopology, OverviewResponse, RepoRecord, ViewSpec } from "./lib/types";
 
@@ -49,13 +49,13 @@ function SiteFooter({ activeRepo, repoCount, ciMeasured }: { activeRepo: RepoRec
     <footer className="site-footer">
       <div className="footer-brand">
         <img
-          src={activeRepo?.iconUrl || "./icon-192.png"}
+          src={activeRepo?.iconUrl || DEFAULT_ICON}
           alt=""
           onError={(e) => {
             const img = e.currentTarget;
             if (!img.dataset.fb) {
               img.dataset.fb = "1";
-              img.src = "./icon-192.png";
+              img.src = DEFAULT_ICON;
             }
           }}
         />

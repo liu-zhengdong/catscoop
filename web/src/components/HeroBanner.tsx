@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Github, LayoutGrid, Moon, Sun } from "lucide-react";
+import { DEFAULT_ICON } from "../lib/api";
 import { fmtDate } from "../lib/metrics";
 import type { CommitMetrics, RepoRecord } from "../lib/types";
 
 export type CabinKey = string;
-
-const DEFAULT_ICON = "./icon-192.png";
 
 interface HeroBannerProps {
   repos: RepoRecord[];
