@@ -71,7 +71,7 @@ type pyWalker struct {
 	relPath      string
 	isTest       bool
 	allowed      map[int]bool
-	mutFields    int
+	containers   lang.ContainerTracker
 	remStores    int
 	asyncEntries int
 }
@@ -117,12 +117,25 @@ func (w *pyWalker) walk(n *gts.Node, curClass string, decorators []*gts.Node) {
 			w.inspectExcept(n, curClass)
 		}
 	case "assignment":
-		if !w.isTest && isPyTopOrClassAssign(n, w.l) && isPyMutableValue(n.ChildByFieldName("right", w.l), w.l, w.src) {
-			w.mutFields++
+		if !w.isTest {
+			lhs := n.ChildByFieldName("left", w.l)
+			w.containers.MarkMutated(pySubscriptBaseIdent(lhs, w.l, w.src))
+			if isPyTopOrClassAssign(n, w.l) {
+				if isContainer, staticCand := classifyPyContainerValue(n.ChildByFieldName("right", w.l), w.l, w.src); isContainer {
+					w.containers.Record(lang.MemberLeafIdent(lhs, w.l, "attribute", "attribute", w.src), staticCand)
+				}
+			}
+		}
+	case "augmented_assignment", "delete_statement":
+		if !w.isTest && n.NamedChildCount() > 0 {
+			w.containers.MarkMutated(pySubscriptBaseIdent(n.NamedChild(0), w.l, w.src))
 		}
 	case "call":
-		if !w.isTest && isPyAsyncSpawnCall(n.Text(w.src)) {
-			w.asyncEntries++
+		if !w.isTest {
+			w.containers.MarkMutated(lang.MutatedReceiverIdent(n.ChildByFieldName("function", w.l), w.l, "attribute", "attribute", pyMutatorMethods, w.src))
+			if isPyAsyncSpawnCall(n.Text(w.src)) {
+				w.asyncEntries++
+			}
 		}
 	}
 	for i := 0; i < n.ChildCount(); i++ {
@@ -435,7 +448,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 
 	w := &pyWalker{ir: &ir, l: tree.Language(), src: src, relPath: relPath, isTest: isTest, allowed: lang.AllowLines(src)}
 	w.walk(tree.RootNode(), "", nil)
-	lang.RecordStateSurface(&ir, w.mutFields, w.remStores, w.asyncEntries)
+	lang.RecordStateSurface(&ir, w.containers.Count(), w.remStores, w.asyncEntries)
 	lang.EmitDualStateFinding(&ir, "python", "python/dual-state-fallback", relPath, w.allowed)
 	return ir
 }

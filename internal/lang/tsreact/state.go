@@ -11,6 +11,11 @@ import (
 var (
 	tsRemoteStorePkgs = []string{"ioredis", "redis", "@upstash/redis", "memcached", "etcd3"}
 	tsMutableCtors    = map[string]bool{"Map": true, "Set": true, "WeakMap": true, "WeakSet": true}
+	tsMutatorMethods  = map[string]bool{"set": true, "add": true, "delete": true, "clear": true}
+	tsStaticLitTypes  = map[string]bool{"string": true, "number": true, "true": true, "false": true, "null": true}
+	tsStaticCollTypes = map[string]bool{"array": true}
+	tsStaticDepth     = map[string]int{"Set": 1, "Map": 2}
+	tsBindParentTypes = map[string]bool{"variable_declarator": true, "public_field_definition": true, "property_definition": true}
 	tsAsyncSignals    = map[string]bool{"setInterval": true, "addEventListener": true}
 )
 
@@ -45,15 +50,30 @@ func isTSBoolParam(p *gts.Node, l *gts.Language, src []byte) bool {
 	return val != nil && (val.Type(l) == "true" || val.Type(l) == "false")
 }
 
-func isTSContainerAlloc(n *gts.Node, l *gts.Language, src []byte) bool {
-	if n == nil || n.Type(l) != "new_expression" || !tsMutableCtors[lang.FieldText(n, l, "constructor", src)] {
-		return false
+// classifyTSContainerAlloc identifies module/class-scope Map/Set/WeakMap/WeakSet allocations.
+// Only non-empty primitive-literal Set/Map initializers (e.g. `new Set(["png", "jpg"])`) qualify
+// as static lookup candidates; empty containers, explicit `[]`, and dynamic initializers like
+// `new Map(loadSnapshot())` are always counted as mutable runtime state.
+func classifyTSContainerAlloc(n *gts.Node, l *gts.Language, src []byte) (isContainer bool, staticCandidate bool) {
+	ctor := lang.FieldText(n, l, "constructor", src)
+	if !tsMutableCtors[ctor] {
+		return false, false
 	}
-	// Pre-populated `new Set([...])` / `new Map([...])` at module scope are almost always
-	// static read-only lookup tables; only empty containers are allocated for runtime mutation
-	// (matching Go's len(cl.Elts) == 0 rule).
 	args := n.ChildByFieldName("arguments", l)
-	return args == nil || args.NamedChildCount() == 0
+	depth := tsStaticDepth[ctor]
+	if depth == 0 || args == nil || args.NamedChildCount() != 1 {
+		return true, false
+	}
+	arg := args.NamedChild(0)
+	return true, arg.Type(l) == "array" && lang.IsStaticLiteralTree(arg, l, tsStaticLitTypes, tsStaticCollTypes, depth)
+}
+
+func tsContainerBindingName(n *gts.Node, l *gts.Language, src []byte) string {
+	p := n.Parent()
+	if p == nil || !tsBindParentTypes[p.Type(l)] {
+		return ""
+	}
+	return lang.FieldText(p, l, "name", src)
 }
 
 func isTSModuleOrClassScope(n *gts.Node, l *gts.Language) bool {

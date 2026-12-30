@@ -37,6 +37,42 @@ func (s *StateSurface) AddField(mut, rem bool) {
 	}
 }
 
+// ContainerTracker counts module/class-scope mutable containers while deferring static literal
+// lookup candidates until file end so containers visibly mutated in the same file still count.
+type ContainerTracker struct {
+	Mutable int
+	static  []string
+	mutated map[string]bool
+}
+
+func (c *ContainerTracker) Record(name string, staticCandidate bool) {
+	if staticCandidate && name != "" {
+		c.static = append(c.static, name)
+		return
+	}
+	c.Mutable++
+}
+
+func (c *ContainerTracker) MarkMutated(name string) {
+	if name == "" {
+		return
+	}
+	if c.mutated == nil {
+		c.mutated = map[string]bool{}
+	}
+	c.mutated[name] = true
+}
+
+func (c *ContainerTracker) Count() int {
+	n := c.Mutable
+	for _, name := range c.static {
+		if c.mutated[name] {
+			n++
+		}
+	}
+	return n
+}
+
 // RecordStateSurface attaches non-zero runtime state-machine surface counts to FileIR.
 func RecordStateSurface(ir *FileIR, mutableFields, remoteStores, asyncEntries int) {
 	if mutableFields+remoteStores+asyncEntries <= 0 {

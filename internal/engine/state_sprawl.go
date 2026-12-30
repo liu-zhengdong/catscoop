@@ -8,11 +8,21 @@ import (
 	"github.com/liu-zhengdong/catscoop/internal/lang"
 )
 
+func stateSurfaceWeight(mut, rem, async int) int {
+	w := mut*12 + rem*15 + async*10
+	if rem > 0 && mut >= 2 {
+		w += 40
+	}
+	return w
+}
+
 // collectStateSprawlHotspots measures state-machine density (per kLOC) and peak single-file
 // state weight per (module, lang) across all non-test files.
-// Using module-wide density keeps the score invariant when one stateful god class is split
-// into multiple small files in the same module, while preventing large utility/UI packages
-// with dozens of lightly-stateful files from inflating by raw linear summation.
+// Module-wide density is invariant when one stateful god class is split across multiple files
+// in the same module, while preventing sparse utility/UI packages from inflating via linear sum.
+// Peak single-file weight (topWeight) is an intentional per-file concentration fallback for
+// spotting one overloaded state file inside an otherwise large sparse module; unlike module
+// density, topWeight (and peak-driven score/eligibility) decreases when state is split out.
 func collectStateSprawlHotspots(files map[string]*lang.FileIR) []HotspotItem {
 	type bucketKey struct {
 		module string
@@ -46,10 +56,7 @@ func collectStateSprawlHotspots(files map[string]*lang.FileIR) []HotspotItem {
 			continue
 		}
 		ss := ir.StateSurface
-		w := ss.MutableFields*12 + ss.RemoteStores*15 + ss.AsyncEntries*10
-		if ss.RemoteStores > 0 && ss.MutableFields >= 2 {
-			w += 40
-		}
+		w := stateSurfaceWeight(ss.MutableFields, ss.RemoteStores, ss.AsyncEntries)
 		if w <= 0 {
 			continue
 		}
@@ -72,10 +79,7 @@ func collectStateSprawlHotspots(files map[string]*lang.FileIR) []HotspotItem {
 		if total < 8 || b.mutFields < 3 || (b.remStores+b.asyncEntries == 0 && b.mutFields < 6) {
 			continue
 		}
-		raw := b.mutFields*12 + b.remStores*15 + b.asyncEntries*10
-		if b.remStores > 0 && b.mutFields >= 2 {
-			raw += 40
-		}
+		raw := stateSurfaceWeight(b.mutFields, b.remStores, b.asyncEntries)
 		density := int(math.Round(float64(raw) / math.Max(0.5, float64(b.modLOC)/1000.0)))
 		// Require either genuine module-wide state density or a single heavily stateful file;
 		// sparse utility packages with 1–2 containers per file should not crowd out real hotspots.

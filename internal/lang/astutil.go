@@ -69,3 +69,47 @@ func FieldText(n *gts.Node, l *gts.Language, field string, src []byte) string {
 	}
 	return ""
 }
+
+// MemberLeafIdent extracts the leaf identifier name from `foo` or `this.foo` / `self.foo`.
+func MemberLeafIdent(n *gts.Node, l *gts.Language, memberType, propField string, src []byte) string {
+	if n == nil {
+		return ""
+	}
+	if n.Type(l) == memberType {
+		return FieldText(n, l, propField, src)
+	}
+	if n.Type(l) == "identifier" {
+		return n.Text(src)
+	}
+	return ""
+}
+
+// MutatedReceiverIdent returns the receiver identifier when fn is a mutator method call
+// (e.g. `cache.set(...)` or `self.pending.add(...)`).
+func MutatedReceiverIdent(fn *gts.Node, l *gts.Language, memberType, propField string, methods map[string]bool, src []byte) string {
+	if fn == nil || fn.Type(l) != memberType || !methods[FieldText(fn, l, propField, src)] {
+		return ""
+	}
+	return MemberLeafIdent(fn.ChildByFieldName("object", l), l, memberType, propField, src)
+}
+
+// IsStaticLiteralTree reports whether n is a non-empty static literal tree
+// (up to depth nested collection nodes in colls wrapping primitive literals in lits).
+func IsStaticLiteralTree(n *gts.Node, l *gts.Language, lits, colls map[string]bool, depth int) bool {
+	if n == nil {
+		return false
+	}
+	t := n.Type(l)
+	if lits[t] {
+		return true
+	}
+	if depth <= 0 || !colls[t] || n.NamedChildCount() == 0 {
+		return false
+	}
+	for i := 0; i < n.NamedChildCount(); i++ {
+		if !IsStaticLiteralTree(n.NamedChild(i), l, lits, colls, depth-1) {
+			return false
+		}
+	}
+	return true
+}

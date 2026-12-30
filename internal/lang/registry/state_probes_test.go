@@ -219,13 +219,28 @@ const IMAGE_EXT = new Set(["png", "jpg", "webp"]);
 const MIME_MAP = new Map<string, string>([["png", "image/png"]]);
 const liveCache = new Map<string, number>();
 const liveSeen = new Set<string>();
+const fromSnap = new Map(loadSnapshot());
+const explicitEmpty = new Set<string>([]);
+const seededMut = new Set(["default"]);
+export function touch(id: string) { seededMut.add(id); }
 `)
 	irTS, ok := registry.Analyze("web/src/lib/workFileKind.ts", tsSrc)
 	if !ok {
 		t.Fatal("expected ts detection")
 	}
-	if irTS.StateSurface == nil || irTS.StateSurface.MutableFields != 2 {
-		t.Fatalf("expected 2 empty mutable TS containers (excluding pre-populated Set/Map constants), got %+v", irTS.StateSurface)
+	// liveCache, liveSeen, fromSnap, explicitEmpty, seededMut = 5; IMAGE_EXT and MIME_MAP excluded.
+	if irTS.StateSurface == nil || irTS.StateSurface.MutableFields != 5 {
+		t.Fatalf("expected 5 mutable TS containers (excluding read-only literal Set/Map constants), got %+v", irTS.StateSurface)
+	}
+
+	tsDual := []byte(`import Redis from "ioredis";
+const cache = new Map(loadSnapshot());
+const inFlight = new Set<string>([]);
+export function update(id: string) { inFlight.add(id); cache.set(id, Date.now()); }
+`)
+	irTSDual, ok := registry.Analyze("src/runner.ts", tsDual)
+	if !ok || !hasRule(irTSDual.Findings, "ts/dual-state-fallback") {
+		t.Fatalf("expected ts/dual-state-fallback for dynamic/empty-array containers, got %+v (ss=%+v)", irTSDual.Findings, irTSDual.StateSurface)
 	}
 
 	pySrc := []byte(`
@@ -235,12 +250,30 @@ STATIC_SET = set(["a", "b"])
 STATIC_DICT = dict([("a", 1)])
 live_cache = {}
 live_seen = set()
+from_snap = dict(load_snapshot())
+explicit_empty = set([])
+seeded_mut = {"init": 1}
+def touch(k):
+    seeded_mut[k] = 2
 `)
 	irPy, ok := registry.Analyze("src/lib/kinds.py", pySrc)
 	if !ok {
 		t.Fatal("expected python detection")
 	}
-	if irPy.StateSurface == nil || irPy.StateSurface.MutableFields != 2 {
-		t.Fatalf("expected 2 empty mutable Python containers (excluding static lookup literals), got %+v", irPy.StateSurface)
+	// live_cache, live_seen, from_snap, explicit_empty, seeded_mut = 5; 4 read-only literals excluded.
+	if irPy.StateSurface == nil || irPy.StateSurface.MutableFields != 5 {
+		t.Fatalf("expected 5 mutable Python containers (excluding read-only literal constants), got %+v", irPy.StateSurface)
+	}
+
+	pyDual := []byte(`import redis
+pending = dict(load_snapshot())
+active = set()
+def update(k):
+    pending[k] = 1
+    active.add(k)
+`)
+	irPyDual, ok := registry.Analyze("src/runner.py", pyDual)
+	if !ok || !hasRule(irPyDual.Findings, "python/dual-state-fallback") {
+		t.Fatalf("expected python/dual-state-fallback for dict(load_snapshot()), got %+v (ss=%+v)", irPyDual.Findings, irPyDual.StateSurface)
 	}
 }

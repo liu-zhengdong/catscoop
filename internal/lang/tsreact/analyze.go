@@ -158,9 +158,9 @@ type tsAnalyzer struct {
 	vueLeakCands  []vueLeakCand
 	starExports   int
 	anyTypeCount  int
-	mutFields     int
-	remStores     int
-	asyncEntries  int
+	containers   lang.ContainerTracker
+	remStores    int
+	asyncEntries int
 }
 
 func (a *tsAnalyzer) addImport(spec string, runtime bool, n *gts.Node) {
@@ -379,8 +379,10 @@ func (a *tsAnalyzer) walkNode(n *gts.Node) {
 		defer func() { a.ir.Functions[idx].Branches = a.ir.Branches - before }()
 		lang.EmitFlagExplosion(a.ir, a.langTag, "ts/flag-explosion", a.relPath, name, startLn, countTSBoolParams(n, a.l, a.src), a.allowed)
 	}
-	if t == "new_expression" && !a.isTest && isTSContainerAlloc(n, a.l, a.src) && isTSModuleOrClassScope(n, a.l) {
-		a.mutFields++
+	if t == "new_expression" && !a.isTest && isTSModuleOrClassScope(n, a.l) {
+		if isContainer, staticCand := classifyTSContainerAlloc(n, a.l, a.src); isContainer {
+			a.containers.Record(tsContainerBindingName(n, a.l, a.src), staticCand)
+		}
 	}
 	if t == "call_expression" {
 		a.inspectCall(n)
@@ -427,6 +429,7 @@ func (a *tsAnalyzer) inspectCall(n *gts.Node) {
 		a.asyncEntries++
 	}
 	if !a.isTest && fn.Type(a.l) == "member_expression" {
+		a.containers.MarkMutated(lang.MutatedReceiverIdent(fn, a.l, "member_expression", "property", tsMutatorMethods, a.src))
 		a.collectRoute(n, fn)
 	}
 	ln := int(n.StartPoint().Row) + 1
@@ -484,7 +487,7 @@ func (a *tsAnalyzer) recordVueHook(short string, n *gts.Node, ln int) {
 }
 
 func (a *tsAnalyzer) emitSummaryFindings() {
-	lang.RecordStateSurface(a.ir, a.mutFields, a.remStores, a.asyncEntries)
+	lang.RecordStateSurface(a.ir, a.containers.Count(), a.remStores, a.asyncEntries)
 	lang.EmitDualStateFinding(a.ir, a.langTag, "ts/dual-state-fallback", a.relPath, a.allowed)
 	if !a.hasVueCleanup {
 		for _, c := range a.vueLeakCands {
