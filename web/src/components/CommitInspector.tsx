@@ -78,6 +78,7 @@ export function CommitInspector({
     );
   }
 
+  if (!activeCommit) return null;
   const author = authorMap[activeCommit.a];
   const commitHref = repoUrl ? `${repoUrl}/commit/${activeCommit.hash}` : "";
   const ciHref = repoUrl && activeCommit.m.ciRunId ? `${repoUrl}/actions/runs/${activeCommit.m.ciRunId}` : "";
@@ -116,7 +117,7 @@ export function CommitInspector({
           +{activeCommit.add} / -{activeCommit.del}
         </span>
         <span className="badge badge-neutral mono">
-          {activeCommit.files} 文件 · 工作集 {activeCommit.m.wsKB.toFixed(1)} KB
+          {activeCommit.files} 文件 · 工作集 {(activeCommit.m.wsKB ?? 0).toFixed(1)} KB
         </span>
         {activeCommit.m.adrChanged && <span className="badge badge-red">改红线/ADR</span>}
         {activeCommit.bizNet >= 800 && (

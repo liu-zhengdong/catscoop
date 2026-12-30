@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { GitCompare, User, X } from "lucide-react";
 import {
   ALL_METRIC_MAP,
@@ -234,6 +234,12 @@ export function TrendChart({
   const [brush, setBrush] = useState<{ start: number; end: number } | null>(null);
   const [dragStart, setDragStart] = useState<number | null>(null);
   const [showAvatars, setShowAvatars] = useState(true);
+
+  useEffect(() => {
+    setBrush(null);
+    setHoverIdx(null);
+    setDragStart(null);
+  }, [commits]);
 
   const authorMap = useMemo(() => Object.fromEntries(authors.map((a) => [a.id, a])), [authors]);
   const map = catalog || ALL_METRIC_MAP;

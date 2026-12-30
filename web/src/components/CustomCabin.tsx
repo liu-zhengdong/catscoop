@@ -28,8 +28,11 @@ function FilteredListBlock({
   branch?: string;
 }) {
   const tab: HotspotTabKey = block.type === "findings" ? "findings" : block.tab || "hotspots";
-  const [items, setItems] = useState<unknown[]>([]);
-  const [total, setTotal] = useState(0);
+  const [data, setData] = useState<{ tab: HotspotTabKey; items: unknown[]; total: number }>({
+    tab,
+    items: [],
+    total: 0,
+  });
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -45,8 +48,12 @@ function FilteredListBlock({
     })
       .then((res) => {
         if (!cancelled) {
-          setItems(res.items || []);
-          setTotal(res.total || 0);
+          setData({ tab, items: res.items || [], total: res.total || 0 });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setData({ tab, items: [], total: 0 });
         }
       })
       .finally(() => {
@@ -57,6 +64,9 @@ function FilteredListBlock({
     };
   }, [repoId, tab, block.lang, block.severity, block.rulePrefix, block.pathPrefix, block.limit, refreshKey]);
 
+  const synced = data.tab === tab;
+  const items = synced ? data.items : [];
+  const total = synced ? data.total : 0;
   const fallbackTitle = tab === "findings" ? "规则与探针发现" : "病灶排行";
 
   return (
@@ -69,12 +79,12 @@ function FilteredListBlock({
           )}
         </div>
         <span className="mono" style={{ fontSize: 12, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
-          {loading ? "加载中…" : `共 ${total} 项`}
+          {loading || !synced ? "加载中…" : `共 ${total} 项`}
         </span>
       </div>
       <div className="clean-list" style={{ maxHeight: 400, overflowY: "auto" }}>
-        {items.length === 0 ? (
-          <div className="empty-state">{loading ? "正在查询…" : "当前筛选条件下零告警"}</div>
+        {!synced || items.length === 0 ? (
+          <div className="empty-state">{loading || !synced ? "正在查询…" : "当前筛选条件下零告警"}</div>
         ) : (
           renderHotspotRows(tab, items, repoUrl, branch)
         )}

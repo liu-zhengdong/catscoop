@@ -193,15 +193,17 @@ export function buildOuterTopoModel(
   netOnly: boolean,
   lockedId: string | null,
 ): TopoViewModel {
+  const mods = topology.modules || [];
+  const rawEdges = topology.edges || [];
   const ordered = [
-    ...topology.modules.filter((m) => m.lang === "go"),
-    ...topology.modules.filter((m) => m.lang !== "go"),
+    ...mods.filter((m) => m.lang === "go"),
+    ...mods.filter((m) => m.lang !== "go"),
   ];
   const scoped = (langFilter === "all" ? ordered : ordered.filter((m) => m.lang === langFilter)).slice(0, 68);
-  const idxToId = new Map(topology.modules.map((m, i) => [i, m.id]));
+  const idxToId = new Map(mods.map((m, i) => [i, m.id]));
   const keepSet = new Set(scoped.map((m) => m.id));
   const langOf = new Map(scoped.map((m) => [m.id, m.lang]));
-  const scopedEdges = topology.edges
+  const scopedEdges = rawEdges
     .map((e) => ({ src: idxToId.get(e.src) || "", dst: idxToId.get(e.dst) || "", kind: e.kind }))
     .filter((e) => keepSet.has(e.src) && keepSet.has(e.dst));
 
@@ -211,7 +213,7 @@ export function buildOuterTopoModel(
   const cycMods = scoped.filter((m) => m.inCycle).length;
   const rate = ((cycMods / Math.max(1, scoped.length)) * 100).toFixed(1);
   const goCount = scoped.filter((m) => m.lang === "go").length;
-  const webRtCyc = topology.modules.filter((m) => m.lang === "ts" || m.lang === "tsx").reduce((s, m) => s + m.innerWarn, 0);
+  const webRtCyc = mods.filter((m) => m.lang === "ts" || m.lang === "tsx").reduce((s, m) => s + m.innerWarn, 0);
   const cycColor = cycMods > 0 ? "var(--danger-ink)" : "var(--green-ink)";
 
   const pri = (
@@ -270,46 +272,48 @@ export function buildOuterTopoModel(
 }
 
 export function buildInnerTopoModel(inner: InnerTopology, includeTypeOnly: boolean, lockedId: string | null): TopoViewModel {
+  const nodes = inner.nodes || [];
+  const edges = inner.edges || [];
   const isTS = inner.lang === "ts" || inner.lang === "tsx";
   const rtSet = new Set((inner.runtimeCycles || []).flat());
   const allSet = new Set((inner.allCycles || []).flat());
   const activeSet = includeTypeOnly || !isTS ? allSet : rtSet;
 
-  const filtEdges = inner.edges.filter((e) => !isTS || includeTypeOnly || e.runtime);
-  const degs = new Array<number>(inner.nodes.length).fill(0);
+  const filtEdges = edges.filter((e) => !isTS || includeTypeOnly || e.runtime);
+  const degs = new Array<number>(nodes.length).fill(0);
   filtEdges.forEach((e) => {
     degs[e.src] = (degs[e.src] || 0) + 1;
     degs[e.dst] = (degs[e.dst] || 0) + 1;
   });
 
-  const activeIdx = inner.nodes.map((_, i) => i).filter((i) => degs[i] > 0);
-  const keepIdx = (activeIdx.length > 0 ? activeIdx : inner.nodes.map((_, i) => i)).slice(0, 68);
+  const activeIdx = nodes.map((_, i) => i).filter((i) => degs[i] > 0);
+  const keepIdx = (activeIdx.length > 0 ? activeIdx : nodes.map((_, i) => i)).slice(0, 68);
   const keepSet = new Set(keepIdx);
-  const rtEdgesN = inner.edges.filter((e) => e.runtime).length;
-  const typeEdgesN = inner.edges.length - rtEdgesN;
-  const rate = ((activeSet.size / Math.max(1, inner.nodes.length)) * 100).toFixed(1);
+  const rtEdgesN = edges.filter((e) => e.runtime).length;
+  const typeEdgesN = edges.length - rtEdgesN;
+  const rate = ((activeSet.size / Math.max(1, nodes.length)) * 100).toFixed(1);
   const typeOnly = isTS && includeTypeOnly && rtSet.size === 0;
   const highlightCol = !isTS ? "var(--amber)" : typeOnly ? "var(--purple)" : "var(--danger)";
   const centerCol = !isTS ? "var(--amber-ink)" : activeSet.size === 0 ? "var(--green-ink)" : typeOnly ? "var(--purple)" : "var(--danger-ink)";
 
   const listSrc = lockedId
-    ? filtEdges.filter((e) => inner.nodes[e.src]?.path === lockedId || inner.nodes[e.dst]?.path === lockedId)
+    ? filtEdges.filter((e) => nodes[e.src]?.path === lockedId || nodes[e.dst]?.path === lockedId)
     : filtEdges;
 
   return {
     title: `内部文件拓扑 · ${inner.module}`,
-    badgeText: isTS ? `${includeTypeOnly ? "含类型" : "运行时环"} ${rate}%` : `同包互调 ${allSet.size}/${inner.nodes.length}`,
+    badgeText: isTS ? `${includeTypeOnly ? "含类型" : "运行时环"} ${rate}%` : `同包互调 ${allSet.size}/${nodes.length}`,
     badgeCls: !isTS ? "badge-amber" : activeSet.size === 0 ? "badge-green" : typeOnly ? "badge-purple" : "badge-red",
     subText: isTS
-      ? `${inner.nodes.length} 文件 · ${rtEdgesN} 运行时 import · ${typeEdgesN} 纯类型 import`
-      : `${inner.nodes.length} 个文件 · ${inner.edges.length} 条内部引用边`,
+      ? `${nodes.length} 文件 · ${rtEdgesN} 运行时 import · ${typeEdgesN} 纯类型 import`
+      : `${nodes.length} 个文件 · ${edges.length} 条内部引用边`,
     nodes: keepIdx.map((i) => ({
-      id: inner.nodes[i].path,
-      short: inner.nodes[i].label.replace(/\.(tsx?|go|java)$/, ""),
+      id: nodes[i].path,
+      short: nodes[i].label.replace(/\.(tsx?|go|java|py)$/, ""),
       deg: degs[i],
       color: activeSet.has(i) ? highlightCol : "var(--blue)",
       lang: inner.lang,
-      loc: inner.nodes[i].loc,
+      loc: nodes[i].loc,
       warn: isTS && activeSet.has(i) && !typeOnly,
     })),
     edges: filtEdges
@@ -318,8 +322,8 @@ export function buildInnerTopoModel(inner: InnerTopology, includeTypeOnly: boole
         const isType = isTS && !e.runtime;
         const inC = activeSet.has(e.src) && activeSet.has(e.dst);
         return {
-          src: inner.nodes[e.src].path,
-          dst: inner.nodes[e.dst].path,
+          src: nodes[e.src].path,
+          dst: nodes[e.dst].path,
           rank: isType ? 0 : inC ? 2 : 1,
           dash: isType,
           color: isType ? "var(--purple)" : inC ? highlightCol : "var(--blue)",
@@ -328,26 +332,26 @@ export function buildInnerTopoModel(inner: InnerTopology, includeTypeOnly: boole
         };
       }),
     groupSplitAt: 0,
-    centerBig: isTS ? `${rate}%` : `${allSet.size}/${inner.nodes.length}`,
-    centerSub: isTS ? `${activeSet.size}/${inner.nodes.length} ${includeTypeOnly ? "含类型环" : "运行时环"}` : "同包互调参考",
+    centerBig: isTS ? `${rate}%` : `${allSet.size}/${nodes.length}`,
+    centerSub: isTS ? `${activeSet.size}/${nodes.length} ${includeTypeOnly ? "含类型环" : "运行时环"}` : "同包互调参考",
     centerCol,
     stats: isTS
       ? [
-          ["运行时环（真缺陷）", `${rtSet.size} / ${inner.nodes.length}`, rtSet.size > 0 ? "var(--danger-ink)" : "var(--green-ink)", "已剥离 import type"],
-          ["含纯类型环（参考）", `${allSet.size} / ${inner.nodes.length}`, allSet.size > 0 ? "var(--purple)" : "var(--ink-strong)", `纯类型 ${typeEdgesN} 条边`],
+          ["运行时环（真缺陷）", `${rtSet.size} / ${nodes.length}`, rtSet.size > 0 ? "var(--danger-ink)" : "var(--green-ink)", "已剥离 import type"],
+          ["含纯类型环（参考）", `${allSet.size} / ${nodes.length}`, allSet.size > 0 ? "var(--purple)" : "var(--ink-strong)", `纯类型 ${typeEdgesN} 条边`],
           ["模块内活跃文件", String(keepIdx.length), "var(--ink-strong)", `运行时边 ${rtEdgesN} 条`],
         ]
       : [
-          ["内部互调文件", `${allSet.size} / ${inner.nodes.length}`, "var(--amber-ink)", "拆包参考，非违规"],
-          ["内部调用边", String(inner.edges.length), "var(--ink-strong)", "剔除共享 struct/type"],
-          ["模块内活跃文件", String(keepIdx.length), "var(--ink-strong)", `总计 ${inner.nodes.length} 文件`],
+          ["内部互调文件", `${allSet.size} / ${nodes.length}`, "var(--amber-ink)", "拆包参考，非违规"],
+          ["内部调用边", String(edges.length), "var(--ink-strong)", "剔除共享 struct/type"],
+          ["模块内活跃文件", String(keepIdx.length), "var(--ink-strong)", `总计 ${nodes.length} 文件`],
         ],
     listTitle: `模块内引用明细（${listSrc.length} 条）`,
     listRows: listSrc.slice(0, 32).map((e) => ({
-      key: `${inner.nodes[e.src]?.path}->${inner.nodes[e.dst]?.path}`,
+      key: `${nodes[e.src]?.path}->${nodes[e.dst]?.path}`,
       badgeCls: isTS && !e.runtime ? "badge-purple" : "badge-blue",
       badgeText: isTS && !e.runtime ? "type" : isTS ? "import" : "call",
-      label: `${inner.nodes[e.src]?.label} → ${inner.nodes[e.dst]?.label}`,
+      label: `${nodes[e.src]?.label} → ${nodes[e.dst]?.label}`,
       tag: "",
       symbols: e.symbols,
     })),

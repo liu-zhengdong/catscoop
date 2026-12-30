@@ -108,7 +108,7 @@ function RepoCard({
       <div className="repo-card-metrics">
         <div>
           <div className="repo-stat-k">复杂度</div>
-          <div className="repo-stat-v mono">{m ? `${m.complexity.toFixed(2)}x` : "—"}</div>
+          <div className="repo-stat-v mono">{m ? `${(m.complexity ?? 0).toFixed(2)}x` : "—"}</div>
         </div>
         <div>
           <div className="repo-stat-k">AST 红线</div>
@@ -122,13 +122,13 @@ function RepoCard({
         </div>
         <div>
           <div className="repo-stat-k">返工 / 重复</div>
-          <div className="repo-stat-v mono">{m ? `${m.churnRate.toFixed(0)}% / ${m.dupRate.toFixed(1)}%` : "—"}</div>
+          <div className="repo-stat-v mono">{m ? `${(m.churnRate ?? 0).toFixed(0)}% / ${(m.dupRate ?? 0).toFixed(1)}%` : "—"}</div>
         </div>
       </div>
 
       <div className="repo-card-foot">
         <span className="mono">
-          {repo.defaultBranch}@{repo.headSha.slice(0, 7)} · {repo.commitCount} commits · {fmtDate(repo.updatedAt, true)}
+          {repo.defaultBranch}@{(repo.headSha || "").slice(0, 7)} · {repo.commitCount} commits · {fmtDate(repo.updatedAt, true)}
         </span>
         {!IS_STATIC_MODE && (
           <div style={{ display: "inline-flex", gap: 4 }} onClick={(e) => e.stopPropagation()}>

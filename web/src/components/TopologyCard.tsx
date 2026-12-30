@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { fetchInnerTopology } from "../lib/api";
 import { langDisplay } from "../lib/metrics";
@@ -142,41 +142,49 @@ export function TopologyCard({ repoId, topology }: TopologyCardProps) {
   const [lockedId, setLockedId] = useState<string | null>(null);
   const [hoverEdge, setHoverEdge] = useState<string | null>(null);
 
+  const drillSeqRef = useRef(0);
+
   const openDrill = async (modId: string) => {
+    const seq = ++drillSeqRef.current;
     setSelectedMod(modId);
+    setInner(null);
     setLoadingInner(true);
     setLockedId(null);
     setHoverEdge(null);
     try {
-      setInner(await fetchInnerTopology(repoId, modId));
+      const res = await fetchInnerTopology(repoId, modId);
+      if (drillSeqRef.current === seq) setInner(res);
     } catch {
-      setInner(null);
+      if (drillSeqRef.current === seq) setInner(null);
     } finally {
-      setLoadingInner(false);
+      if (drillSeqRef.current === seq) setLoadingInner(false);
     }
   };
 
   const exitDrill = () => {
+    drillSeqRef.current++;
     setSelectedMod(null);
     setInner(null);
+    setLoadingInner(false);
     setLockedId(null);
     setHoverEdge(null);
   };
 
-  const langs = useMemo(() => (topology ? [...new Set(topology.modules.map((m) => m.lang))] : []), [topology]);
-  const quickDrills = useMemo(() => (topology ? pickQuickDrills(topology.modules) : []), [topology]);
+  const modules = topology?.modules || [];
+  const langs = useMemo(() => [...new Set(modules.map((m) => m.lang))], [modules]);
+  const quickDrills = useMemo(() => pickQuickDrills(modules), [modules]);
   const isInner = Boolean(selectedMod && inner);
 
   const model = useMemo(() => {
-    if (!topology || topology.modules.length === 0) return null;
+    if (!topology || modules.length === 0) return null;
     if (isInner && inner) return buildInnerTopoModel(inner, includeTypeOnly, lockedId);
     return buildOuterTopoModel(topology, langFilter, netOnly, lockedId);
-  }, [topology, isInner, inner, includeTypeOnly, langFilter, netOnly, lockedId]);
+  }, [topology, modules.length, isInner, inner, includeTypeOnly, langFilter, netOnly, lockedId]);
 
   const layout = useMemo(() => (model ? computeChordLayout(model.nodes, model.edges, model.groupSplitAt) : null), [model]);
-  if (!topology || topology.modules.length === 0 || !model || !layout) return null;
+  if (!topology || modules.length === 0 || !model || !layout) return null;
 
-  const lockedOuter = !isInner && lockedId ? topology.modules.find((m) => m.id === lockedId) : null;
+  const lockedOuter = !isInner && lockedId ? modules.find((m) => m.id === lockedId) : null;
 
   return (
     <div className="card topo-card">

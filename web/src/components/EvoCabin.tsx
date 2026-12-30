@@ -22,7 +22,7 @@ function EvoSummaryStrip({ evo }: { evo: EvoReport }) {
     <div className="evo-summary-grid">
       <div className="kpi-tile">
         <div className="kpi-label">{r.hasFile ? "棘轮豁免文件" : "超 800 行文件"}</div>
-        <div className="kpi-val num">{r.hasFile ? r.exemptFiles : r.files.length}</div>
+        <div className="kpi-val num">{r.hasFile ? r.exemptFiles : (r.files?.length ?? 0)}</div>
         <div className="kpi-sub">{r.hasFile ? `缓冲 +${r.fileBuffer} 行 · 紧绷 ${r.headroomZero} 份` : "未初始化 .catscoop.ratchet.json"}</div>
       </div>
       <div className="kpi-tile">
