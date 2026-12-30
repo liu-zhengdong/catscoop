@@ -470,8 +470,14 @@ func runServe(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:7390", "HTTP listen address")
 	limit := fs.Int("limit", 200, "max commits when scanning startup repos")
 	dbPath := fs.String("data", defaultDBPath(), "SQLite database path")
-	token := fs.String("token", strings.TrimSpace(os.Getenv("CATSCOOP_TOKEN")), "optional Bearer token protecting write APIs")
+	token := fs.String("token", strings.TrimSpace(os.Getenv("CATSCOOP_TOKEN")), "optional Bearer token protecting CI ingest APIs")
 	_ = parseFlexible(fs, args)
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("监听 %s 失败：%w（如需分享给他人，推荐改用 `catscoop export <仓> --out report.html` 导出单文件报告）", *addr, err)
+	}
+	defer ln.Close()
 
 	st, err := store.Open(*dbPath)
 	if err != nil {
@@ -479,25 +485,21 @@ func runServe(args []string) error {
 	}
 	defer st.Close()
 
-	for _, d := range fs.Args() {
-		stats, err := engine.ScanRepoHistory(st, d, engine.ScanOptions{Limit: *limit})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[catscoop] 跳过 %s：%v\n", d, err)
-			continue
-		}
-		fmt.Printf("[catscoop] 已就绪 %s（%d commits，新解析 %d / 缓存 %d，%.1fms）\n",
-			stats.RepoID, stats.Commits, stats.BlobsParsed, stats.BlobsCached, stats.ElapsedMs)
+	if dirs := fs.Args(); len(dirs) > 0 {
+		go func() {
+			for _, d := range dirs {
+				stats, err := engine.ScanRepoHistory(st, d, engine.ScanOptions{Limit: *limit})
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[catscoop] 跳过 %s：%v\n", d, err)
+					continue
+				}
+				fmt.Printf("[catscoop] 已就绪 %s（%d commits，新解析 %d / 缓存 %d，%.1fms）\n",
+					stats.RepoID, stats.Commits, stats.BlobsParsed, stats.BlobsCached, stats.ElapsedMs)
+			}
+		}()
 	}
 
 	srv := server.New(st, version).WithAuthToken(*token)
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return err
-	}
-	if *token != "" {
-		fmt.Printf("[catscoop] 铲屎官工作台已启动（写接口已启用 Token 鉴权）：http://%s（数据：%s）\n", ln.Addr().String(), *dbPath)
-	} else {
-		fmt.Printf("[catscoop] 铲屎官工作台已启动：http://%s（数据：%s）\n", ln.Addr().String(), *dbPath)
-	}
+	fmt.Printf("[catscoop] 只读预览已启动：http://%s（数据：%s）\n", ln.Addr().String(), *dbPath)
 	return http.Serve(ln, srv.Handler())
 }

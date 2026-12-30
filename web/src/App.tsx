@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { AddRepoModal } from "./components/AddRepoModal";
 import { AuthorLedger } from "./components/AuthorLedger";
 import { CommandDock } from "./components/CommandDock";
 import { CustomCabin } from "./components/CustomCabin";
@@ -12,9 +11,13 @@ import { PerfCabin } from "./components/PerfCabin";
 import { RepoOverview } from "./components/RepoOverview";
 import { TopologyCard } from "./components/TopologyCard";
 import { TrendChart } from "./components/TrendChart";
-import { deleteRepo, fetchOuterTopology, fetchOverview, fetchRepos, triggerScan } from "./lib/api";
+import { fetchOuterTopology, fetchOverview, fetchRepos } from "./lib/api";
 import type { NumericMetricKey } from "./lib/metrics";
 import type { OuterTopology, OverviewResponse, RepoRecord, ViewSpec } from "./lib/types";
+
+function errMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
 
 function syncUrlParams(nextRepo: string | null, nextCabin: CabinKey) {
   const url = new URL(window.location.href);
@@ -127,16 +130,14 @@ function CabinRouter(props: {
   topology: OuterTopology | null;
   activeCustomView: ViewSpec | null;
   loadingRepo: boolean;
-  scanningId: string | null;
+  loadError: string | null;
   axisMode: "commit" | "time";
   activeMetric: NumericMetricKey;
   compareMetric: NumericMetricKey | null;
   authorFilter: string | null;
   refreshKey: number;
   onSelectRepo: (id: string | null) => void;
-  onRescanRepo: (id: string) => void;
-  onDeleteRepo: (id: string, name: string) => void;
-  onOpenAdd: () => void;
+  onRetryLoad: () => void;
   onSelectMetric: (k: NumericMetricKey, shiftKey: boolean) => void;
   onSetActiveMetric: (k: NumericMetricKey) => void;
   onToggleCompare: () => void;
@@ -144,27 +145,27 @@ function CabinRouter(props: {
   onToggleAuthor: (aid: string) => void;
 }) {
   const { activeRepoId, activeRepo, cabin, overview, activeCustomView } = props;
-  if (!activeRepoId) {
-    return (
-      <RepoOverview
-        repos={props.repos}
-        scanningId={props.scanningId}
-        onSelectRepo={props.onSelectRepo}
-        onRescanRepo={props.onRescanRepo}
-        onDeleteRepo={props.onDeleteRepo}
-        onOpenAdd={props.onOpenAdd}
-      />
-    );
+  if (!activeRepoId && !props.loadError) {
+    return <RepoOverview repos={props.repos} onSelectRepo={props.onSelectRepo} />;
   }
-  if (cabin === "evo") return <EvoCabin key={activeRepoId} repoId={activeRepoId} refreshKey={props.refreshKey} />;
-  if (cabin === "perf") {
+  if (activeRepoId && cabin === "evo") return <EvoCabin key={activeRepoId} repoId={activeRepoId} refreshKey={props.refreshKey} />;
+  if (activeRepoId && cabin === "perf") {
     return <PerfCabin key={activeRepoId} repoId={activeRepoId} repoPath={activeRepo?.path || "."} axisMode={props.axisMode} refreshKey={props.refreshKey} />;
   }
-  if (activeCustomView && overview) {
+  if (activeRepoId && activeCustomView && overview) {
     return <CustomCabin key={`${activeRepoId}:${activeCustomView.id}`} repoId={activeRepoId} view={activeCustomView} overview={overview} axisMode={props.axisMode} refreshKey={props.refreshKey} />;
   }
   if (props.loadingRepo && !overview) return <div className="card empty-state">正在按需拉取窗口快照…</div>;
-  if (!overview) return null;
+  if (!overview || !activeRepoId) {
+    return (
+      <div className="card card-pad empty-state" role="alert" style={{ padding: "32px 20px" }}>
+        <div style={{ fontSize: 14, fontWeight: 620, color: "var(--danger-ink)", marginBottom: 6 }}>
+          {props.loadError || "暂无仓库快照数据"}
+        </div>
+        <button className="pill-btn" onClick={props.onRetryLoad}>重新加载</button>
+      </div>
+    );
+  }
   return (
     <StructCabin
       key={activeRepoId}
@@ -192,15 +193,13 @@ export function App() {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [topology, setTopology] = useState<OuterTopology | null>(null);
   const [loadingRepo, setLoadingRepo] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [axisMode, setAxisMode] = useState<"commit" | "time">("commit");
   const [range, setRange] = useState<"60" | "180" | "all">("180");
   const [activeMetric, setActiveMetric] = useState<NumericMetricKey>("complexity");
   const [compareMetric, setCompareMetric] = useState<NumericMetricKey | null>(null);
   const [authorFilter, setAuthorFilter] = useState<string | null>(null);
-
-  const [scanningId, setScanningId] = useState<string | null>(null);
-  const [showAdd, setShowAdd] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [theme, setTheme] = useState<"light" | "dark">(() => (localStorage.getItem("catscoop-theme") === "dark" ? "dark" : "light"));
 
@@ -213,28 +212,35 @@ export function App() {
   const reloadRepos = useCallback(async () => {
     const list = await fetchRepos();
     setRepos(list);
+    setLoadError(null);
     return list;
   }, []);
 
   useEffect(() => {
-    reloadRepos().then((list) => {
-      const params = new URLSearchParams(window.location.search);
-      const urlRepo = params.get("repo");
-      const urlCabin = params.get("cabin");
-      if (urlCabin) setCabin(urlCabin);
-      if (urlRepo && list.some((r) => r.id === urlRepo)) setActiveRepoId(urlRepo);
-      else if (list.length === 1) setActiveRepoId(list[0].id);
-    });
+    reloadRepos()
+      .then((list) => {
+        const params = new URLSearchParams(window.location.search);
+        const urlRepo = params.get("repo");
+        const urlCabin = params.get("cabin");
+        if (urlCabin) setCabin(urlCabin);
+        if (urlRepo && list.some((r) => r.id === urlRepo)) setActiveRepoId(urlRepo);
+        else if (list.length === 1) setActiveRepoId(list[0].id);
+      })
+      .catch((err) => {
+        setLoadError(errMessage(err, "无法读取仓库列表"));
+      });
   }, [reloadRepos]);
 
   useEffect(() => {
     if (!activeRepoId) {
       setOverview(null);
       setTopology(null);
+      setLoadError(null);
       return;
     }
     let cancelled = false;
     setLoadingRepo(true);
+    setLoadError(null);
     Promise.all([fetchOverview(activeRepoId, range), fetchOuterTopology(activeRepoId)])
       .then(([ov, topo]) => {
         if (!cancelled) {
@@ -242,10 +248,11 @@ export function App() {
           setTopology(topo);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
           setOverview(null);
           setTopology(null);
+          setLoadError(errMessage(err, "数据暂不可达，请稍后重试"));
         }
       })
       .finally(() => {
@@ -282,24 +289,6 @@ export function App() {
     syncUrlParams(activeRepoId, next);
   };
 
-  const handleRescan = async (id: string) => {
-    setScanningId(id);
-    try {
-      await triggerScan(id, false);
-      await reloadRepos();
-      setRefreshKey((k) => k + 1);
-    } finally {
-      setScanningId(null);
-    }
-  };
-
-  const handleDelete = async (id: string, name: string) => {
-    if (!window.confirm(`确定从 CatScoop 工作台移除「${name}」？（不会删除本地源码）`)) return;
-    await deleteRepo(id);
-    if (activeRepoId === id) handleSelectRepo(null);
-    await reloadRepos();
-  };
-
   const handleSelectMetric = (k: NumericMetricKey, shiftKey: boolean) => {
     if (shiftKey && k !== activeMetric) {
       setCompareMetric((prev) => (prev === k ? null : k));
@@ -317,11 +306,8 @@ export function App() {
         activeRepo={activeRepo}
         latest={latest}
         theme={theme}
-        scanning={Boolean(activeRepo && scanningId === activeRepo.id)}
         onSelectRepo={handleSelectRepo}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-        onRescan={() => activeRepo && handleRescan(activeRepo.id)}
-        onOpenAdd={() => setShowAdd(true)}
       />
 
       <main className={`wrap ${!activeRepoId ? "is-overview" : ""}`}>
@@ -350,16 +336,18 @@ export function App() {
             topology={topology}
             activeCustomView={activeCustomView}
             loadingRepo={loadingRepo}
-            scanningId={scanningId}
+            loadError={loadError}
             axisMode={axisMode}
             activeMetric={activeMetric}
             compareMetric={compareMetric}
             authorFilter={authorFilter}
             refreshKey={refreshKey}
             onSelectRepo={handleSelectRepo}
-            onRescanRepo={handleRescan}
-            onDeleteRepo={handleDelete}
-            onOpenAdd={() => setShowAdd(true)}
+            onRetryLoad={() => {
+              setLoadError(null);
+              reloadRepos().catch((err) => setLoadError(errMessage(err, "无法读取仓库列表")));
+              setRefreshKey((k) => k + 1);
+            }}
             onSelectMetric={handleSelectMetric}
             onSetActiveMetric={setActiveMetric}
             onToggleCompare={() => setCompareMetric((prev) => (prev ? null : activeMetric === "testCases" ? "complexity" : "testCases"))}
@@ -370,17 +358,6 @@ export function App() {
 
         <SiteFooter activeRepo={activeRepo} repoCount={repos.length} ciMeasured={overview?.ciMeasured} />
       </main>
-
-      {showAdd && (
-        <AddRepoModal
-          onClose={() => setShowAdd(false)}
-          onAdded={async (repo) => {
-            setShowAdd(false);
-            await reloadRepos();
-            handleSelectRepo(repo.id);
-          }}
-        />
-      )}
     </div>
   );
 }

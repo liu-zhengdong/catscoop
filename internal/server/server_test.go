@@ -424,4 +424,19 @@ func TestExportStaticSiteSlicedOutput(t *testing.T) {
 			t.Fatalf("missing exported slice %s: %v", rel, err)
 		}
 	}
+
+	// Single-file offline HTML export (--out *.html) inlines assets and JSON bundle cleanly
+	singleHTML := filepath.Join(t.TempDir(), "report.html")
+	expSingle, err := server.ExportStaticSite(st, singleHTML, "test", []string{stats.RepoID})
+	if err != nil {
+		t.Fatalf("single-file export failed: %v", err)
+	}
+	rawSingle, err := os.ReadFile(singleHTML)
+	if err != nil || expSingle.FilesCount != 1 {
+		t.Fatalf("unexpected single-file export stats=%+v err=%v", expSingle, err)
+	}
+	sDoc := string(rawSingle)
+	if !strings.Contains(sDoc, "__CATSCOOP_BUNDLE__=") || !strings.Contains(sDoc, `"./data/repos.json"`) || strings.Contains(sDoc, `src="./assets/`) {
+		t.Fatalf("single-file HTML missing inlined bundle/assets")
+	}
 }
