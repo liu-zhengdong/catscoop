@@ -319,7 +319,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		inners = make(map[string]InnerTopology, len(modFiles))
 		for mod, flist := range modFiles {
 			l := modLang[mod]
-			it := buildInnerTopology(mod, l, flist, impIdx.tsFiles)
+			it := buildInnerTopology(mod, l, flist, impIdx)
 			inners[mod] = it
 			if node := modNodesMap[mod]; node != nil {
 				if l == "ts" {
@@ -392,7 +392,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 	return m, outer, inners
 }
 
-func buildInnerTopology(mod, l string, flist []*lang.FileIR, knownTSFiles map[string]*lang.FileIR) InnerTopology {
+func buildInnerTopology(mod, l string, flist []*lang.FileIR, impIdx *importIndex) InnerTopology {
 	sorted := make([]*lang.FileIR, len(flist))
 	copy(sorted, flist)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
@@ -401,7 +401,7 @@ func buildInnerTopology(mod, l string, flist []*lang.FileIR, knownTSFiles map[st
 	idxOf := make(map[string]int, len(sorted))
 	for i, f := range sorted {
 		lbl := path.Base(f.Path)
-		if l == "ts" && strings.HasPrefix(f.Path, mod+"/") {
+		if (l == "ts" || l == "python") && strings.HasPrefix(f.Path, mod+"/") {
 			lbl = strings.TrimPrefix(f.Path, mod+"/")
 		}
 		nodes[i] = InnerFileNode{Label: lbl, Path: f.Path, LOC: f.LOC}
@@ -411,13 +411,19 @@ func buildInnerTopology(mod, l string, flist []*lang.FileIR, knownTSFiles map[st
 	var edges []InnerFileEdge
 	var rtPairs, allPairs [][2]string
 
-	if l == "ts" {
+	if l == "ts" || l == "python" {
+		resolve := func(from, spec string) string {
+			if l == "python" {
+				return resolvePythonImport(from, spec, impIdx.pyFiles)
+			}
+			return resolveTSImport(from, spec, impIdx.tsFiles)
+		}
 		type ek struct{ s, d int }
 		seen := map[ek]int{}
 		for _, f := range sorted {
 			si := idxOf[f.Path]
 			for _, imp := range f.Imports {
-				dst := resolveTSImport(f.Path, imp.Spec, knownTSFiles)
+				dst := resolve(f.Path, imp.Spec)
 				if dst == "" || dst == f.Path {
 					continue
 				}

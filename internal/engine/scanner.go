@@ -150,7 +150,7 @@ func listWorkspaceFiles(rootDir string) ([]string, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if registry.ShouldIgnorePath(d.Name()) {
+			if p != rootDir && registry.ShouldIgnorePath(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

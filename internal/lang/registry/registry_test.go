@@ -386,3 +386,42 @@ onUnmounted(() => {
 		t.Errorf("expected locale dictionary to skip dup fingerprint, got %+v", irI18n.Dup)
 	}
 }
+
+func TestShouldIgnoreHiddenAgentAndSkillDirs(t *testing.T) {
+	t.Parallel()
+	ignored := []string{
+		".skills/tiny-vue-skill/demos/chart/mapChina.js",
+		".agents/skills/catscoop/helper.py",
+		".claude/skills/review/check.ts",
+		".codex/skills/tool/run.py",
+		".cursor/rules/helper.ts",
+		".gemini/skills/demo/app.vue",
+		".git/hooks/pre-commit.py",
+		".venv/lib/site-packages/mod.py",
+		"sub/.skills/demo/Widget.vue",
+		"sub/.next/static/app.js",
+	}
+	for _, p := range ignored {
+		if !registry.ShouldIgnorePath(p) {
+			t.Errorf("expected ShouldIgnorePath(%q) = true", p)
+		}
+		if got := registry.DetectLanguage(p); got != "" {
+			t.Errorf("expected DetectLanguage(%q) = \"\", got %q", p, got)
+		}
+	}
+
+	kept := map[string]string{
+		"./src/app.go":                     "go",
+		"../pkg/util.ts":                   "ts",
+		"src/demoapp/service/skills/mgr.py":  "python",
+		"packages/relay-core/src/core.py":  "python",
+	}
+	for p, want := range kept {
+		if registry.ShouldIgnorePath(p) {
+			t.Errorf("expected ShouldIgnorePath(%q) = false", p)
+		}
+		if got := registry.DetectLanguage(p); got != want {
+			t.Errorf("DetectLanguage(%q) = %q, want %q", p, got, want)
+		}
+	}
+}

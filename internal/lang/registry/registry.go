@@ -14,32 +14,29 @@ import (
 )
 
 var ignoredPathSegments = map[string]bool{
-	".git":          true,
-	"node_modules":  true,
-	"vendor":        true,
-	"dist":          true,
-	"webdist":       true,
-	"build":         true,
-	".build":        true,
-	"out":           true,
-	"target":        true,
-	".next":         true,
-	"__pycache__":   true,
-	".venv":         true,
-	"venv":          true,
-	".mypy_cache":   true,
-	".pytest_cache": true,
-	"Pods":          true,
-	"DerivedData":   true,
-	"testdata":      true,
-	"fixtures":      true,
-	"__fixtures__":  true,
+	"node_modules": true,
+	"vendor":       true,
+	"third_party":  true,
+	"dist":         true,
+	"webdist":      true,
+	"build":        true,
+	"out":          true,
+	"target":       true,
+	"__pycache__":  true,
+	"venv":         true,
+	"Pods":         true,
+	"DerivedData":  true,
+	"testdata":     true,
+	"fixtures":     true,
+	"__fixtures__": true,
 }
 
 func ShouldIgnorePath(relPath string) bool {
 	norm := strings.ReplaceAll(relPath, "\\", "/")
 	for _, seg := range strings.Split(norm, "/") {
-		if ignoredPathSegments[seg] {
+		// Skip hidden dot-prefixed dirs/files (.git, .skills, .agents, .claude, .venv, .next, ...)
+		// while preserving relative traversal segments "." and "..".
+		if (len(seg) > 1 && seg[0] == '.' && seg != "..") || ignoredPathSegments[seg] {
 			return true
 		}
 	}

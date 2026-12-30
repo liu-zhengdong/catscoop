@@ -34,11 +34,10 @@ func CountLOC(src []byte) int {
 }
 
 func CountDebtMarkers(src []byte, isTest bool) (debt int, skips int) {
-	debt = len(codeDebtRe.FindAllIndex(src, -1))
 	if isTest {
-		skips = len(testSkipRe.FindAllIndex(src, -1))
+		return 0, len(testSkipRe.FindAllIndex(src, -1))
 	}
-	return debt, skips
+	return len(codeDebtRe.FindAllIndex(src, -1)), 0
 }
 
 // AllowLines returns 1-based line numbers containing `// catscoop:allow <reason>`

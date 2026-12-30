@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/liu-zhengdong/catscoop/internal/graph"
 	"github.com/liu-zhengdong/catscoop/internal/lang"
 )
 
@@ -124,23 +125,24 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 		}
 	}
 
-	// Tier 2: Warn AST findings, cross-file duplicates, top complexity hotspots
-	for _, f := range scan.Findings {
-		if f.Severity != lang.SeverityWarn {
-			continue
-		}
-		push(EvoTarget{
-			Kind: "warn-ast", Rule: f.Rule, Severity: "warn", Path: f.File, Line: f.Line,
-			Reason:   fmt.Sprintf("AST 警告 [%s]", f.Rule),
-			Evidence: []string{f.Detail},
-		})
+	// Tier 2: Warn AST findings (round-robin by rule), cross-file duplicates, top complexity hotspots.
+	// Cap warn-ast and duplicates on the first pass when hotspots/duplicates exist so a single noisy
+	// warning rule cannot crowd out duplicates and high-score complexity hotspots; backfill leftovers.
+	warns := interleaveWarnFindings(scan.Findings)
+	rem := top - len(out)
+	warnCap := len(warns)
+	if (len(scan.Duplicates) > 0 || len(scan.Hotspots) > 0) && rem > 1 {
+		warnCap = min(warnCap, max(1, rem/2))
 	}
-	for _, d := range scan.Duplicates {
-		push(EvoTarget{
-			Kind: "duplicate", Severity: "warn", Path: d.FileA, Line: d.SampleLineA,
-			Reason:   fmt.Sprintf("跨文件相似重复 %d 行（相似度 %d%%）", d.DupLines, d.Similarity),
-			Evidence: []string{fmt.Sprintf("重复对：%s:%d <-> %s:%d", d.FileA, d.SampleLineA, d.FileB, d.SampleLineB)},
-		})
+	for _, f := range warns[:warnCap] {
+		push(warnFindingTarget(f))
+	}
+	dupCap := len(scan.Duplicates)
+	if len(scan.Hotspots) > 0 && rem > 2 {
+		dupCap = min(dupCap, max(1, rem/4))
+	}
+	for _, d := range scan.Duplicates[:dupCap] {
+		push(duplicateTarget(d))
 	}
 	for _, h := range scan.Hotspots {
 		kind := "hotspot"
@@ -153,6 +155,12 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 			Evidence: []string{fmt.Sprintf("语言 %s · 综合分 %d", h.Lang, h.Score)},
 		})
 	}
+	for _, f := range warns[warnCap:] {
+		push(warnFindingTarget(f))
+	}
+	for _, d := range scan.Duplicates[dupCap:] {
+		push(duplicateTarget(d))
+	}
 
 	vars := BuiltinSnapshotMetricMap(scan.Metrics, scan.CustomMetrics)
 	return TargetsReport{
@@ -164,4 +172,50 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 		Hints:     BuildTargetHints(scan.Spec, out, vars),
 		vars:      vars,
 	}
+}
+
+func warnFindingTarget(f lang.Finding) EvoTarget {
+	return EvoTarget{
+		Kind: "warn-ast", Rule: f.Rule, Severity: "warn", Path: f.File, Line: f.Line,
+		Reason:   fmt.Sprintf("AST 警告 [%s]", f.Rule),
+		Evidence: []string{f.Detail},
+	}
+}
+
+func duplicateTarget(d graph.DupPair) EvoTarget {
+	return EvoTarget{
+		Kind: "duplicate", Severity: "warn", Path: d.FileA, Line: d.SampleLineA,
+		Reason:   fmt.Sprintf("跨文件相似重复 %d 行（相似度 %d%%）", d.DupLines, d.Similarity),
+		Evidence: []string{fmt.Sprintf("重复对：%s:%d <-> %s:%d", d.FileA, d.SampleLineA, d.FileB, d.SampleLineB)},
+	}
+}
+
+// interleaveWarnFindings orders warn findings round-robin across rules so no single rule monopolizes Tier 2.
+func interleaveWarnFindings(findings []lang.Finding) []lang.Finding {
+	byRule := map[string][]lang.Finding{}
+	var rules []string
+	for _, f := range findings {
+		if f.Severity != lang.SeverityWarn {
+			continue
+		}
+		if _, ok := byRule[f.Rule]; !ok {
+			rules = append(rules, f.Rule)
+		}
+		byRule[f.Rule] = append(byRule[f.Rule], f)
+	}
+	sort.Strings(rules)
+	out := make([]lang.Finding, 0)
+	for round := 0; ; round++ {
+		added := false
+		for _, r := range rules {
+			if round < len(byRule[r]) {
+				out = append(out, byRule[r][round])
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	return out
 }
