@@ -46,7 +46,14 @@ func isTSBoolParam(p *gts.Node, l *gts.Language, src []byte) bool {
 }
 
 func isTSContainerAlloc(n *gts.Node, l *gts.Language, src []byte) bool {
-	return n != nil && n.Type(l) == "new_expression" && tsMutableCtors[lang.FieldText(n, l, "constructor", src)]
+	if n == nil || n.Type(l) != "new_expression" || !tsMutableCtors[lang.FieldText(n, l, "constructor", src)] {
+		return false
+	}
+	// Pre-populated `new Set([...])` / `new Map([...])` at module scope are almost always
+	// static read-only lookup tables; only empty containers are allocated for runtime mutation
+	// (matching Go's len(cl.Elts) == 0 rule).
+	args := n.ChildByFieldName("arguments", l)
+	return args == nil || args.NamedChildCount() == 0
 }
 
 func isTSModuleOrClassScope(n *gts.Node, l *gts.Language) bool {

@@ -24,7 +24,23 @@ func isPyMutableValue(val *gts.Node, l *gts.Language, src []byte) bool {
 		return false
 	}
 	vt := val.Type(l)
-	return vt == "dictionary" || vt == "set" || (vt == "call" && lang.ContainsAny(val.Text(src), pyMutableCalls))
+	if vt == "dictionary" {
+		return val.NamedChildCount() == 0
+	}
+	if vt != "call" {
+		return false
+	}
+	txt := val.Text(src)
+	if !lang.ContainsAny(txt, pyMutableCalls) {
+		return false
+	}
+	// Treat pre-populated dict([...]) / set([...]) literals as static lookup tables.
+	fn := lang.FieldText(val, l, "function", src)
+	if fn == "dict" || fn == "set" {
+		args := val.ChildByFieldName("arguments", l)
+		return args == nil || args.NamedChildCount() == 0
+	}
+	return true
 }
 
 func isPyAsyncDecorator(decText string) bool {

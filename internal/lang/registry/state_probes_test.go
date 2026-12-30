@@ -210,3 +210,37 @@ class SyncStore {
 		t.Errorf("expected swift state findings, got %+v (ss=%+v)", irSw.Findings, irSw.StateSurface)
 	}
 }
+
+func TestStaticLookupContainersNotCountedAsMutableState(t *testing.T) {
+	t.Parallel()
+
+	tsSrc := []byte(`
+const IMAGE_EXT = new Set(["png", "jpg", "webp"]);
+const MIME_MAP = new Map<string, string>([["png", "image/png"]]);
+const liveCache = new Map<string, number>();
+const liveSeen = new Set<string>();
+`)
+	irTS, ok := registry.Analyze("web/src/lib/workFileKind.ts", tsSrc)
+	if !ok {
+		t.Fatal("expected ts detection")
+	}
+	if irTS.StateSurface == nil || irTS.StateSurface.MutableFields != 2 {
+		t.Fatalf("expected 2 empty mutable TS containers (excluding pre-populated Set/Map constants), got %+v", irTS.StateSurface)
+	}
+
+	pySrc := []byte(`
+ALLOWED_EXT = {"png", "jpg"}
+MIME_MAP = {"png": "image/png"}
+STATIC_SET = set(["a", "b"])
+STATIC_DICT = dict([("a", 1)])
+live_cache = {}
+live_seen = set()
+`)
+	irPy, ok := registry.Analyze("src/lib/kinds.py", pySrc)
+	if !ok {
+		t.Fatal("expected python detection")
+	}
+	if irPy.StateSurface == nil || irPy.StateSurface.MutableFields != 2 {
+		t.Fatalf("expected 2 empty mutable Python containers (excluding static lookup literals), got %+v", irPy.StateSurface)
+	}
+}
