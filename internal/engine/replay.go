@@ -3,7 +3,6 @@ package engine
 import (
 	"math"
 	"sort"
-	"strings"
 
 	"github.com/liu-zhengdong/catscoop/internal/graph"
 	"github.com/liu-zhengdong/catscoop/internal/lang"
@@ -83,7 +82,8 @@ func replayCommitStream(
 		if idx > 0 {
 			adrChanged = applyCommitChanges(ev.RawChanges, curFiles, curBootDocs, fileChurn, dup, cached, docSizes)
 		}
-		isFix := fixSubjectRe.MatchString(ev.Subject) || strings.Contains(ev.Subject, "修复")
+		cls := ClassifyCommitSubject(ev.Subject)
+		isFix := cls.IsFix && cls.FixKind != "deps"
 		innerFixes := len(innerFixRe.FindAllStringIndex(ev.Body, -1))
 
 		addTot, delTot, bizAdd, bizDel, shortDel, wsBytes, reworkTouches, numAdr := spec.tallyNumstats(

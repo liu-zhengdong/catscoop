@@ -21,6 +21,7 @@ catscoop query [dir]                                # 查当前结构/自定义�
 catscoop hotspots [dir] --json                      # 查 AST 红线、复杂度病灶、巨石与重复
 catscoop targets [dir] [--top 12] [--min-severity hard|warn|info] [--prompt] [--exit-if-empty] [--json] # 确定性输出高杠杆靶点与即用减法提示词
 catscoop judge [dir] --against main [--json]        # 对比基线客观裁决 PROMOTE(0) / REJECT(1) / NOOP(2)
+catscoop prove [dir] [--limit 300] [--horizon 50]   # 独立 Git 稳定性证据：规模分层后续修复关联率、跨模块修复占比与证据覆盖
 catscoop check [dir] [--ci|--local] [--base origin/main] [--format text|json|markdown|github] [--summary-file path] [--push url]
 catscoop ratchet [dir] [--init]                     # 初始化或单向收紧棘轮基线（支持标量与实体级存量豁免）
 catscoop ratchet install-driver [dir]               # 一键配置 Git 无冲突单调合并驱动

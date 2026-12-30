@@ -22,6 +22,7 @@ catscoop ratchet  [dir] [--init] [--ci|--local]
 # 2. RSI 递归自进化客观裁决与自动选题（纯内存扫描基线 ref，不污染工作区）
 catscoop targets  [dir] [--top 12] [--min-severity hard|warn|info] [--prompt] [--exit-if-empty] [--json]
 catscoop judge    [dir] --against main [--format text|json|markdown]  # 退出码: 0=PROMOTE 1=REJECT 2=NOOP
+catscoop prove    [dir] [--limit 300] [--horizon 50] [--min-add 10] [--since auto|<ref|YYYY-MM-DD>] [--format text|json|markdown]
 
 # 3. 自定义探针、尺子体检、菜单导出与外部打点
 catscoop schema     [dir] [--json]

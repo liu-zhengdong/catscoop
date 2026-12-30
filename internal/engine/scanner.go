@@ -79,7 +79,6 @@ type WorkspaceScan struct {
 }
 
 var (
-	fixSubjectRe  = regexp.MustCompile(`(?i)^(?:fix|hotfix|bugfix)(?:\(|:|\s)`)
 	innerFixRe    = regexp.MustCompile(`(?im)^\s*\*\s*(?:fix|hotfix|bugfix)(?:\(|:|\s)`)
 	authorPalette = []string{"#2383e2", "#0f7b6c", "#c47f17", "#84259c", "#d94343", "#2b6cb0", "#2f855a", "#b7791f"}
 	bootDocFiles  = map[string]bool{

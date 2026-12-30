@@ -145,6 +145,9 @@ catscoop targets /path/to/repo --min-severity warn --prompt --exit-if-empty
 # Agent 改完代码后，对比基线做客观裁决（退出码: 0=PROMOTE 1=REJECT 2=NOOP）
 catscoop judge /path/to/repo --against main
 
+# 独立于 AST 规则的 Git 稳定性证据体检（规模分层后续修复关联率 + 跨模块修复占比 + 证据覆盖与边界）
+catscoop prove /path/to/repo --limit 300 --horizon 50
+
 # 导出或安装 Agent 共建协议（让 Claude Code / Codex / AGY 按你的反馈组合指标与看板）
 catscoop skill --install /path/to/repo
 

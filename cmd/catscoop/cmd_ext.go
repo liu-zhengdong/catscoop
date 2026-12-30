@@ -591,3 +591,40 @@ func runRatchetInstallDriver(args []string) error {
 	fmt.Printf("[catscoop] 已启用棘轮无冲突合并驱动（%s）\n  driver: %s\n", attrNote, driver)
 	return nil
 }
+
+func runProve(args []string) error {
+	fs := flag.NewFlagSet("prove", flag.ExitOnError)
+	limit := fs.Int("limit", 300, "max first-parent commits to inspect")
+	horizon := fs.Int("horizon", 50, "forward commit observation window H")
+	minAdd := fs.Int("min-add", 10, "unified minimum added business lines for fix and non-fix commits")
+	since := fs.String("since", "auto", "optional era split: auto (.catscoop.ratchet.json) | none | <git-ref> | YYYY-MM-DD")
+	format := fs.String("format", "text", "output format: text | json | markdown")
+	asJSON := fs.Bool("json", false, "shorthand for --format json")
+	dbPath := fs.String("data", defaultDBPath(), "optional CatScoop SQLite DB for cached FileIR module resolution")
+	_ = parseFlexible(fs, args)
+
+	dir := "."
+	if fs.NArg() > 0 {
+		dir = fs.Arg(0)
+	}
+	outFmt := *format
+	if *asJSON {
+		outFmt = "json"
+	}
+	rep, err := engine.ProveRepo(dir, engine.ProveOptions{
+		Limit:   *limit,
+		Horizon: *horizon,
+		MinAdd:  *minAdd,
+		Since:   *since,
+		DBPath:  *dbPath,
+	})
+	if err != nil {
+		return err
+	}
+	out, err := engine.FormatProveReport(rep, outFmt)
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	return nil
+}

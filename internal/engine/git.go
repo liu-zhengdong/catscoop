@@ -127,6 +127,7 @@ type rawFileChange struct {
 	Status  string // A, M, D, Rxxx, Cxxx
 	OldPath string
 	NewPath string
+	OldSHA  string
 	NewSHA  string
 }
 
@@ -139,6 +140,7 @@ type numstatChange struct {
 
 type gitCommitEvent struct {
 	SHA        string
+	Parents    []string
 	TS         int64
 	AuthorName string
 	AuthorMail string
@@ -167,7 +169,7 @@ func loadFirstParentHistory(dir string, limit int) ([]gitCommitEvent, string, er
 	}
 	args = append(args,
 		"--raw", "--numstat", "--no-abbrev", "-M", "-z",
-		"--format=%x00%x01%H%x1f%ct%x1f%an%x1f%ae%x1f%s%x1f%b",
+		"--format=%x00%x01%H%x1f%P%x1f%ct%x1f%an%x1f%ae%x1f%s%x1f%b",
 	)
 	raw, err := runGit(dir, args...)
 	if err != nil {
@@ -185,20 +187,21 @@ func loadFirstParentHistory(dir string, limit int) ([]gitCommitEvent, string, er
 			continue
 		}
 		hdrParts := strings.Split(string(fields[0]), "\x1f")
-		if len(hdrParts) < 5 {
+		if len(hdrParts) < 6 {
 			continue
 		}
-		ts, _ := strconv.ParseInt(strings.TrimSpace(hdrParts[1]), 10, 64)
+		ts, _ := strconv.ParseInt(strings.TrimSpace(hdrParts[2]), 10, 64)
 		body := ""
-		if len(hdrParts) >= 6 {
-			body = hdrParts[5]
+		if len(hdrParts) >= 7 {
+			body = hdrParts[6]
 		}
 		ev := gitCommitEvent{
 			SHA:        strings.TrimSpace(hdrParts[0]),
+			Parents:    strings.Fields(strings.TrimSpace(hdrParts[1])),
 			TS:         ts,
-			AuthorName: strings.TrimSpace(hdrParts[2]),
-			AuthorMail: strings.TrimSpace(hdrParts[3]),
-			Subject:    strings.TrimSpace(hdrParts[4]),
+			AuthorName: strings.TrimSpace(hdrParts[3]),
+			AuthorMail: strings.TrimSpace(hdrParts[4]),
+			Subject:    strings.TrimSpace(hdrParts[5]),
 			Body:       body,
 		}
 		for i := 1; i < len(fields); {
@@ -214,7 +217,8 @@ func loadFirstParentHistory(dir string, limit int) ([]gitCommitEvent, string, er
 				if len(parts) < 5 || i >= len(fields) {
 					continue
 				}
-				newSHA := parts[3]
+				oldSHA := normalizeGitBlobSHA(parts[2])
+				newSHA := normalizeGitBlobSHA(parts[3])
 				status := parts[4]
 				p1 := string(fields[i])
 				i++
@@ -225,15 +229,15 @@ func loadFirstParentHistory(dir string, limit int) ([]gitCommitEvent, string, er
 						i++
 					}
 					ev.RawChanges = append(ev.RawChanges, rawFileChange{
-						Status: status, OldPath: p1, NewPath: p2, NewSHA: newSHA,
+						Status: status, OldPath: p1, NewPath: p2, OldSHA: oldSHA, NewSHA: newSHA,
 					})
 				} else if status == "D" {
 					ev.RawChanges = append(ev.RawChanges, rawFileChange{
-						Status: "D", OldPath: p1, NewPath: "", NewSHA: "",
+						Status: "D", OldPath: p1, NewPath: "", OldSHA: oldSHA, NewSHA: "",
 					})
 				} else {
 					ev.RawChanges = append(ev.RawChanges, rawFileChange{
-						Status: status, OldPath: p1, NewPath: p1, NewSHA: newSHA,
+						Status: status, OldPath: p1, NewPath: p1, OldSHA: oldSHA, NewSHA: newSHA,
 					})
 				}
 				continue
@@ -270,4 +274,11 @@ func loadFirstParentHistory(dir string, limit int) ([]gitCommitEvent, string, er
 		events[l], events[r] = events[r], events[l]
 	}
 	return events, branch, nil
+}
+
+func normalizeGitBlobSHA(sha string) string {
+	if strings.Trim(sha, "0") == "" {
+		return ""
+	}
+	return sha
 }
