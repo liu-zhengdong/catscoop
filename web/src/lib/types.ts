@@ -270,7 +270,7 @@ export interface DupPairItem {
   fileB: string;
   lang: string;
   dupLines: number;
-  similarity: number;
+  similarity: number; // Legacy JSON key for the percentage of the shorter normalized file.
   sampleLineA: number;
   sampleEndA: number;
   sampleLineB: number;

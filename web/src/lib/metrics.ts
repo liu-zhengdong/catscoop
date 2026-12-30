@@ -279,9 +279,9 @@ export const COMPLEXITY_FACTORS: MetricDef[] = [
   },
   {
     key: "dupRate",
-    name: "跨文件相似重复率",
-    short: "相似重复",
-    desc: "12 行归一化滑窗跨文件重复占比（剥离注释/字面量）",
+    name: "跨文件重复率",
+    short: "跨文件重复",
+    desc: "全仓重复行数 ÷ 全仓归一化行数，按 12 行滑动窗口匹配并合并重叠行",
     color: "var(--danger)",
     higherIsWorse: true,
     threshold: 5,

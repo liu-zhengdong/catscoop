@@ -152,9 +152,10 @@ func ExtractDupFingerprint(src []byte) *DupFingerprint {
 		joined := sb.String()
 		if len(joined) >= DupMinWindowChars {
 			fp.Windows = append(fp.Windows, DupWindow{
-				Hash:  hash64(joined),
-				Start: norm[i].line,
-				End:   norm[i+DupWindowSize-1].line,
+				Hash:   hash64(joined),
+				Offset: i,
+				Start:  norm[i].line,
+				End:    norm[i+DupWindowSize-1].line,
 			})
 		}
 	}

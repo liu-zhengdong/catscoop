@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 10
+const AnalyzerVersion = 11
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family so cross-file imports (.ts <-> .vue <-> .js <-> .ets) unify cleanly.
@@ -55,9 +55,10 @@ type Finding struct {
 }
 
 type DupWindow struct {
-	Hash  uint64 `json:"h"`
-	Start int    `json:"s"`
-	End   int    `json:"e"`
+	Hash   uint64 `json:"h"`
+	Offset int    `json:"i"` // zero-based normalized line, before short windows are filtered
+	Start  int    `json:"s"`
+	End    int    `json:"e"`
 }
 
 type DupFingerprint struct {

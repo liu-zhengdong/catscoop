@@ -124,7 +124,6 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
   }
 
   const list = items as DupPairItem[];
-  const maxDup = Math.max(1, list[0]?.dupLines || 1);
   return list.map((d, i) => (
     <RowShell key={`${d.fileA}-${d.fileB}-${i}`}>
       <span className="badge badge-purple mono">{d.dupLines} 行</span>
@@ -134,9 +133,9 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
         </span>
       </div>
       <div className="bar-track">
-        <div className="bar-fill" style={{ width: `${Math.round((d.dupLines / maxDup) * 100)}%`, background: d.similarity >= 45 ? "var(--danger)" : "var(--amber)" }} />
+        <div className="bar-fill" style={{ width: `${d.similarity}%`, background: d.similarity >= 45 ? "var(--danger)" : "var(--amber)" }} />
       </div>
-      <span className="loc-num mono">{d.similarity}%</span>
+      <span className="loc-num mono" title="两文件重复行数的较小值 ÷ 较短文件的归一化行数">占较短文件 {d.similarity}%</span>
     </RowShell>
   ));
 }
@@ -182,7 +181,7 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey, repoUrl, bra
               ["findings", "AST 红线"],
               ["subsystems", "子系统增速"],
               ["monoliths", "巨石文件"],
-              ["duplicates", "相似重复"],
+              ["duplicates", "跨文件重复"],
             ] as const
           ).map(([k, lbl]) => (
             <button key={k} className={`seg-btn ${tab === k ? "is-active" : ""}`} onClick={() => setTab(k)} role="tab" aria-selected={tab === k}>

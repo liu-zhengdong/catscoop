@@ -138,7 +138,7 @@ func CollectTargets(scan *WorkspaceScan, ratchet *Ratchet, stage string, top int
 	for _, d := range scan.Duplicates {
 		push(EvoTarget{
 			Kind: "duplicate", Severity: "warn", Path: d.FileA, Line: d.SampleLineA,
-			Reason:   fmt.Sprintf("跨文件相似重复 %d 行（相似度 %d%%）", d.DupLines, d.Similarity),
+			Reason:   fmt.Sprintf("跨文件重复 %d 行（占较短文件归一化行数的 %d%%）", d.DupLines, d.ShortFilePct),
 			Evidence: []string{fmt.Sprintf("重复对：%s:%d <-> %s:%d", d.FileA, d.SampleLineA, d.FileB, d.SampleLineB)},
 		})
 	}

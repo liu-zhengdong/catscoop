@@ -8,15 +8,15 @@ import (
 )
 
 type DupPair struct {
-	FileA       string `json:"fileA"`
-	FileB       string `json:"fileB"`
-	Lang        string `json:"lang"`
-	DupLines    int    `json:"dupLines"`
-	Similarity  int    `json:"similarity"`
-	SampleLineA int    `json:"sampleLineA"`
-	SampleEndA  int    `json:"sampleEndA"`
-	SampleLineB int    `json:"sampleLineB"`
-	SampleEndB  int    `json:"sampleEndB"`
+	FileA        string `json:"fileA"`
+	FileB        string `json:"fileB"`
+	Lang         string `json:"lang"`
+	DupLines     int    `json:"dupLines"`
+	ShortFilePct int    `json:"similarity"` // Preserve the wire key for existing dashboards.
+	SampleLineA  int    `json:"sampleLineA"`
+	SampleEndA   int    `json:"sampleEndA"`
+	SampleLineB  int    `json:"sampleLineB"`
+	SampleEndB   int    `json:"sampleEndB"`
 }
 
 type dupFileState struct {
@@ -105,32 +105,30 @@ func (dt *DuplicationTracker) UpdateFile(filePath, fileLang string, fp *lang.Dup
 	}
 }
 
+// Windows are emitted in source order, but short windows are omitted. Count
+// the union by normalized line offset, never by position in the filtered slice.
+func (st *dupFileState) coveredLines(matches func(lang.DupWindow) bool) int {
+	count, end := 0, 0
+	for _, w := range st.windows {
+		if matches(w) {
+			start := max(end, w.Offset)
+			end = w.Offset + lang.DupWindowSize
+			count += end - start
+		}
+	}
+	return count
+}
+
 func (dt *DuplicationTracker) recalcFile(filePath string) {
 	st := dt.files[filePath]
 	if st == nil {
 		return
 	}
 	oldDup := dt.fileDupCount[filePath]
-	var covered []bool
-	newDup := 0
-	for i, w := range st.windows {
-		set := dt.hashIndex[w.Hash]
-		if len(set) >= 2 && len(set) <= lang.DupMaxIdiomFiles {
-			if covered == nil {
-				covered = make([]bool, st.normLines)
-			}
-			end := i + lang.DupWindowSize
-			if end > st.normLines {
-				end = st.normLines
-			}
-			for j := i; j < end; j++ {
-				if !covered[j] {
-					covered[j] = true
-					newDup++
-				}
-			}
-		}
-	}
+	newDup := st.coveredLines(func(w lang.DupWindow) bool {
+		n := len(dt.hashIndex[w.Hash])
+		return n >= 2 && n <= lang.DupMaxIdiomFiles
+	})
 	if newDup != oldDup {
 		dt.totalDupLines += newDup - oldDup
 		dt.fileDupCount[filePath] = newDup
@@ -145,30 +143,6 @@ func (dt *DuplicationTracker) Summary() (dupLines, normLines int, dupRate float6
 }
 
 type lineSpan struct{ start, end int }
-
-func mergeSpans(spans []lineSpan) []lineSpan {
-	if len(spans) == 0 {
-		return nil
-	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].start != spans[j].start {
-			return spans[i].start < spans[j].start
-		}
-		return spans[i].end < spans[j].end
-	})
-	merged := []lineSpan{spans[0]}
-	for _, cur := range spans[1:] {
-		last := &merged[len(merged)-1]
-		if cur.start <= last.end+2 {
-			if cur.end > last.end {
-				last.end = cur.end
-			}
-		} else {
-			merged = append(merged, cur)
-		}
-	}
-	return merged
-}
 
 func (dt *DuplicationTracker) TopPairs(limit int) []DupPair {
 	type pairKey struct{ a, b string }
@@ -196,32 +170,20 @@ func (dt *DuplicationTracker) TopPairs(limit int) []DupPair {
 	}
 
 	cover := func(st *dupFileState, shared map[uint64]struct{}) (int, lineSpan) {
-		cov := make([]bool, st.normLines)
-		var spans []lineSpan
-		cnt := 0
-		for i, w := range st.windows {
+		var current, best lineSpan
+		cnt := st.coveredLines(func(w lang.DupWindow) bool {
 			if _, ok := shared[w.Hash]; !ok {
-				continue
+				return false
 			}
-			spans = append(spans, lineSpan{start: w.Start, end: w.End})
-			end := i + lang.DupWindowSize
-			if end > st.normLines {
-				end = st.normLines
+			if current.start == 0 || w.Start > current.end+2 {
+				current.start = w.Start
 			}
-			for j := i; j < end; j++ {
-				if !cov[j] {
-					cov[j] = true
-					cnt++
-				}
+			current.end = w.End
+			if current.end-current.start >= best.end-best.start {
+				best = current
 			}
-		}
-		merged := mergeSpans(spans)
-		best := lineSpan{1, 1}
-		for _, sp := range merged {
-			if sp.end-sp.start >= best.end-best.start {
-				best = sp
-			}
-		}
+			return true
+		})
 		return cnt, best
 	}
 
@@ -233,43 +195,30 @@ func (dt *DuplicationTracker) TopPairs(limit int) []DupPair {
 		}
 		cntA, bestA := cover(stA, shared)
 		cntB, bestB := cover(stB, shared)
-		dupLines := cntA
-		if cntB < dupLines {
-			dupLines = cntB
-		}
+		dupLines := min(cntA, cntB)
 		if dupLines < lang.DupWindowSize {
 			continue
 		}
-		minNorm := stA.normLines
-		if stB.normLines < minNorm {
-			minNorm = stB.normLines
-		}
-		if minNorm < 1 {
-			minNorm = 1
-		}
-		sim := int(math.Round(float64(dupLines) / float64(minNorm) * 100))
-		if sim > 100 {
-			sim = 100
-		}
+		shorter := min(stA.normLines, stB.normLines)
 		langLabel := lang.CanonicalLang(stA.lang)
 		pairs = append(pairs, DupPair{
-			FileA:       k.a,
-			FileB:       k.b,
-			Lang:        langLabel,
-			DupLines:    dupLines,
-			Similarity:  sim,
-			SampleLineA: bestA.start,
-			SampleEndA:  bestA.end,
-			SampleLineB: bestB.start,
-			SampleEndB:  bestB.end,
+			FileA:        k.a,
+			FileB:        k.b,
+			Lang:         langLabel,
+			DupLines:     dupLines,
+			ShortFilePct: int(math.Round(float64(dupLines) * 100 / float64(shorter))),
+			SampleLineA:  bestA.start,
+			SampleEndA:   bestA.end,
+			SampleLineB:  bestB.start,
+			SampleEndB:   bestB.end,
 		})
 	}
 	sort.Slice(pairs, func(i, j int) bool {
 		if pairs[i].DupLines != pairs[j].DupLines {
 			return pairs[i].DupLines > pairs[j].DupLines
 		}
-		if pairs[i].Similarity != pairs[j].Similarity {
-			return pairs[i].Similarity > pairs[j].Similarity
+		if pairs[i].ShortFilePct != pairs[j].ShortFilePct {
+			return pairs[i].ShortFilePct > pairs[j].ShortFilePct
 		}
 		return pairs[i].FileA < pairs[j].FileA
 	})
