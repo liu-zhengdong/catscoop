@@ -14,34 +14,32 @@ import (
 )
 
 var ignoredPathSegments = map[string]bool{
-	".git":          true,
-	"node_modules":  true,
-	"vendor":        true,
-	"dist":          true,
-	"webdist":       true,
-	"build":         true,
-	".build":        true,
-	"out":           true,
-	"target":        true,
-	".next":         true,
-	"__pycache__":   true,
-	".venv":         true,
-	"venv":          true,
-	".mypy_cache":   true,
-	".pytest_cache": true,
-	"Pods":          true,
-	"DerivedData":   true,
-	"testdata":      true,
-	"fixtures":      true,
-	"__fixtures__":  true,
+	"node_modules": true,
+	"vendor":       true,
+	"third_party":  true,
+	"dist":         true,
+	"webdist":      true,
+	"build":        true,
+	"out":          true,
+	"target":       true,
+	"__pycache__":  true,
+	"venv":         true,
+	"Pods":         true,
+	"DerivedData":  true,
+	"testdata":     true,
+	"fixtures":     true,
+	"__fixtures__": true,
 }
 
 func ShouldIgnorePath(relPath string) bool {
 	norm := strings.ReplaceAll(relPath, "\\", "/")
 	parts := strings.Split(norm, "/")
 	for i, seg := range parts {
-		// Keep production packages named "prototype" and documentation sites in scope.
-		if ignoredPathSegments[seg] || (i > 0 && parts[i-1] == "docs" && (seg == "prototype" || seg == "prototypes")) {
+		// Skip hidden dot-prefixed dirs/files (.git, .skills, .agents, .claude, .venv, .next, ...)
+		// while preserving relative traversal segments "." and "..", and ignore docs/prototype(s)
+		// while keeping production packages named "prototype" in scope.
+		if (len(seg) > 1 && seg[0] == '.' && seg != "..") || ignoredPathSegments[seg] ||
+			(i > 0 && parts[i-1] == "docs" && (seg == "prototype" || seg == "prototypes")) {
 			return true
 		}
 	}

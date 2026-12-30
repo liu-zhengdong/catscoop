@@ -185,8 +185,8 @@ export function HeroBanner({
                 <span className={`health-chip ${isWarn ? "is-warn" : ""}`}>
                   <span className="health-chip-dot" />
                   {isWarn
-                    ? `警戒 · ${latest.complexity.toFixed(3)}x · ${latest.hardFindings} 红线`
-                    : `状态健康 · ${latest.complexity.toFixed(3)}x / 1.50x`}
+                    ? `警戒 · ${(latest.complexity ?? 0).toFixed(3)}x · ${latest.hardFindings ?? 0} 红线`
+                    : `状态健康 · ${(latest.complexity ?? 0).toFixed(3)}x / 1.50x`}
                 </span>
               ) : (
                 <span className="health-chip">
@@ -205,7 +205,7 @@ export function HeroBanner({
                     <span className="brand-meta-path" title={activeRepo.path}>{activeRepo.path}</span>
                   )}
                   <span>·</span>
-                  <span>{activeRepo.defaultBranch}@{activeRepo.headSha.slice(0, 7)}</span>
+                  <span>{activeRepo.defaultBranch}@{(activeRepo.headSha || "").slice(0, 7)}</span>
                   <span>·</span>
                   <span>{activeRepo.commitCount} commits</span>
                   <span>·</span>

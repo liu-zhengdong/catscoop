@@ -3,6 +3,7 @@ import { AddRepoModal } from "./components/AddRepoModal";
 import { AuthorLedger } from "./components/AuthorLedger";
 import { CommandDock } from "./components/CommandDock";
 import { CustomCabin } from "./components/CustomCabin";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { EvoCabin } from "./components/EvoCabin";
 import { HeroBanner, type CabinKey } from "./components/HeroBanner";
 import { HotspotsPanel } from "./components/HotspotsPanel";
@@ -13,7 +14,7 @@ import { TopologyCard } from "./components/TopologyCard";
 import { TrendChart } from "./components/TrendChart";
 import { deleteRepo, fetchOuterTopology, fetchOverview, fetchRepos, triggerScan } from "./lib/api";
 import type { NumericMetricKey } from "./lib/metrics";
-import type { OuterTopology, OverviewResponse, RepoRecord } from "./lib/types";
+import type { OuterTopology, OverviewResponse, RepoRecord, ViewSpec } from "./lib/types";
 
 function syncUrlParams(nextRepo: string | null, nextCabin: CabinKey) {
   const url = new URL(window.location.href);
@@ -47,7 +48,7 @@ function SiteFooter({ activeRepo, repoCount, ciMeasured }: { activeRepo: RepoRec
       </div>
       {activeRepo ? (
         <div className="mono">
-          {activeRepo.defaultBranch} @ {activeRepo.headSha.slice(0, 7)} · {activeRepo.commitCount} commits
+          {activeRepo.defaultBranch} @ {(activeRepo.headSha || "").slice(0, 7)} · {activeRepo.commitCount} commits
           {ciMeasured ? ` · ${ciMeasured} CI 实测` : ""}
         </div>
       ) : (
@@ -93,15 +94,19 @@ function StructCabin(props: {
         onToggleCompare={props.onToggleCompare}
         onClearCompare={props.onClearCompare}
       />
-      <TopologyCard repoId={props.repoId} topology={props.topology} />
+      <ErrorBoundary resetKey={props.repoId} label="拓扑卡片">
+        <TopologyCard repoId={props.repoId} topology={props.topology} />
+      </ErrorBoundary>
       <div className="grid-2">
-        <HotspotsPanel
-          repoId={props.repoId}
-          availableLangs={repo.langs || []}
-          refreshKey={props.refreshKey}
-          repoUrl={repo.repoUrl}
-          branch={repo.defaultBranch}
-        />
+        <ErrorBoundary resetKey={props.repoId} label="热点病灶面板">
+          <HotspotsPanel
+            repoId={props.repoId}
+            availableLangs={repo.langs || []}
+            refreshKey={props.refreshKey}
+            repoUrl={repo.repoUrl}
+            branch={repo.defaultBranch}
+          />
+        </ErrorBoundary>
         <AuthorLedger
           authors={props.overview.authors}
           commits={props.overview.commits}
@@ -110,6 +115,73 @@ function StructCabin(props: {
         />
       </div>
     </>
+  );
+}
+
+function CabinRouter(props: {
+  activeRepoId: string | null;
+  activeRepo: RepoRecord | null;
+  repos: RepoRecord[];
+  cabin: CabinKey;
+  overview: OverviewResponse | null;
+  topology: OuterTopology | null;
+  activeCustomView: ViewSpec | null;
+  loadingRepo: boolean;
+  scanningId: string | null;
+  axisMode: "commit" | "time";
+  activeMetric: NumericMetricKey;
+  compareMetric: NumericMetricKey | null;
+  authorFilter: string | null;
+  refreshKey: number;
+  onSelectRepo: (id: string | null) => void;
+  onRescanRepo: (id: string) => void;
+  onDeleteRepo: (id: string, name: string) => void;
+  onOpenAdd: () => void;
+  onSelectMetric: (k: NumericMetricKey, shiftKey: boolean) => void;
+  onSetActiveMetric: (k: NumericMetricKey) => void;
+  onToggleCompare: () => void;
+  onClearCompare: () => void;
+  onToggleAuthor: (aid: string) => void;
+}) {
+  const { activeRepoId, activeRepo, cabin, overview, activeCustomView } = props;
+  if (!activeRepoId) {
+    return (
+      <RepoOverview
+        repos={props.repos}
+        scanningId={props.scanningId}
+        onSelectRepo={props.onSelectRepo}
+        onRescanRepo={props.onRescanRepo}
+        onDeleteRepo={props.onDeleteRepo}
+        onOpenAdd={props.onOpenAdd}
+      />
+    );
+  }
+  if (cabin === "evo") return <EvoCabin key={activeRepoId} repoId={activeRepoId} refreshKey={props.refreshKey} />;
+  if (cabin === "perf") {
+    return <PerfCabin key={activeRepoId} repoId={activeRepoId} repoPath={activeRepo?.path || "."} axisMode={props.axisMode} refreshKey={props.refreshKey} />;
+  }
+  if (activeCustomView && overview) {
+    return <CustomCabin key={`${activeRepoId}:${activeCustomView.id}`} repoId={activeRepoId} view={activeCustomView} overview={overview} axisMode={props.axisMode} refreshKey={props.refreshKey} />;
+  }
+  if (props.loadingRepo && !overview) return <div className="card empty-state">正在按需拉取窗口快照…</div>;
+  if (!overview) return null;
+  return (
+    <StructCabin
+      key={activeRepoId}
+      repoId={activeRepoId}
+      overview={overview}
+      topology={props.topology}
+      axisMode={props.axisMode}
+      activeMetric={props.activeMetric}
+      compareMetric={props.compareMetric}
+      authorFilter={props.authorFilter}
+      refreshKey={props.refreshKey}
+      onSelectMetric={props.onSelectMetric}
+      onSetActiveMetric={props.onSetActiveMetric}
+      onToggleCompare={props.onToggleCompare}
+      onClearCompare={props.onClearCompare}
+      onToggleAuthor={props.onToggleAuthor}
+    />
   );
 }
 
@@ -170,6 +242,12 @@ export function App() {
           setTopology(topo);
         }
       })
+      .catch(() => {
+        if (!cancelled) {
+          setOverview(null);
+          setTopology(null);
+        }
+      })
       .finally(() => {
         if (!cancelled) setLoadingRepo(false);
       });
@@ -188,6 +266,10 @@ export function App() {
   }, [activeRepo]);
 
   const handleSelectRepo = (id: string | null) => {
+    if (id !== activeRepoId) {
+      setOverview(null);
+      setTopology(null);
+    }
     setActiveRepoId(id);
     setCabin("struct");
     setAuthorFilter(null);
@@ -258,33 +340,33 @@ export function App() {
           />
         )}
 
-        {!activeRepoId ? (
-          <RepoOverview repos={repos} scanningId={scanningId} onSelectRepo={handleSelectRepo} onRescanRepo={handleRescan} onDeleteRepo={handleDelete} onOpenAdd={() => setShowAdd(true)} />
-        ) : cabin === "evo" ? (
-          <EvoCabin repoId={activeRepoId} refreshKey={refreshKey} />
-        ) : cabin === "perf" ? (
-          <PerfCabin repoId={activeRepoId} repoPath={activeRepo?.path || "."} axisMode={axisMode} refreshKey={refreshKey} />
-        ) : activeCustomView && overview ? (
-          <CustomCabin repoId={activeRepoId} view={activeCustomView} overview={overview} axisMode={axisMode} refreshKey={refreshKey} />
-        ) : loadingRepo && !overview ? (
-          <div className="card empty-state">正在按需拉取窗口快照…</div>
-        ) : overview ? (
-          <StructCabin
-            repoId={activeRepoId}
+        <ErrorBoundary resetKey={`${activeRepoId || "overview"}:${cabin}`}>
+          <CabinRouter
+            activeRepoId={activeRepoId}
+            activeRepo={activeRepo}
+            repos={repos}
+            cabin={cabin}
             overview={overview}
             topology={topology}
+            activeCustomView={activeCustomView}
+            loadingRepo={loadingRepo}
+            scanningId={scanningId}
             axisMode={axisMode}
             activeMetric={activeMetric}
             compareMetric={compareMetric}
             authorFilter={authorFilter}
             refreshKey={refreshKey}
+            onSelectRepo={handleSelectRepo}
+            onRescanRepo={handleRescan}
+            onDeleteRepo={handleDelete}
+            onOpenAdd={() => setShowAdd(true)}
             onSelectMetric={handleSelectMetric}
             onSetActiveMetric={setActiveMetric}
             onToggleCompare={() => setCompareMetric((prev) => (prev ? null : activeMetric === "testCases" ? "complexity" : "testCases"))}
             onClearCompare={() => setCompareMetric(null)}
             onToggleAuthor={(aid) => setAuthorFilter((prev) => (prev === aid ? null : aid))}
           />
-        ) : null}
+        </ErrorBoundary>
 
         <SiteFooter activeRepo={activeRepo} repoCount={repos.length} ciMeasured={overview?.ciMeasured} />
       </main>

@@ -52,7 +52,15 @@ var (
 )
 
 // ModuleOf maps a Python source file path to a concise architectural module bucket.
+// PEP 517 src-layout packages nest layers under `src/<pkg>/<layer>/...`; keep one
+// segment beneath `<pkg>` so architectural layers do not collapse into one bucket.
 func ModuleOf(relPath string) string {
+	parts := strings.Split(relPath, "/")
+	for i, p := range parts {
+		if p == "src" && i+3 < len(parts) {
+			return strings.Join(parts[:i+3], "/")
+		}
+	}
 	return lang.SrcAnchorModule(relPath)
 }
 
@@ -74,6 +82,11 @@ func (w *pyWalker) walk(n *gts.Node, curClass string, decorators []*gts.Node) {
 	}
 	t := n.Type(w.l)
 	if branchNodes[t] {
+		if t == "if_statement" && isTypeCheckingGuard(n, w.l, w.src) {
+			// Python `if TYPE_CHECKING:` blocks hold static-typing-only imports/aliases
+			// that never execute at runtime and must not create false runtime cycles.
+			return
+		}
 		w.ir.Branches++
 	}
 	switch t {
@@ -425,6 +438,15 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 	lang.RecordStateSurface(&ir, w.mutFields, w.remStores, w.asyncEntries)
 	lang.EmitDualStateFinding(&ir, "python", "python/dual-state-fallback", relPath, w.allowed)
 	return ir
+}
+
+func isTypeCheckingGuard(n *gts.Node, l *gts.Language, src []byte) bool {
+	cond := n.ChildByFieldName("condition", l)
+	if cond == nil {
+		return false
+	}
+	txt := strings.TrimSpace(cond.Text(src))
+	return txt == "TYPE_CHECKING" || strings.HasSuffix(txt, ".TYPE_CHECKING")
 }
 
 func isPyTopOrClassAssign(n *gts.Node, l *gts.Language) bool {

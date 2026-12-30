@@ -160,6 +160,43 @@ func TestCollectTargetsPriorityOrdering(t *testing.T) {
 	}
 }
 
+func TestCollectTargetsBalancesNoisyWarnRule(t *testing.T) {
+	t.Parallel()
+	var findings []lang.Finding
+	for i := 1; i <= 20; i++ {
+		findings = append(findings, lang.Finding{
+			Rule: "python/empty-except", Severity: lang.SeverityWarn, Lang: "python",
+			File: "src/a.py", Line: i, Detail: "empty",
+		})
+	}
+	findings = append(findings, lang.Finding{
+		Rule: "python/wide-class", Severity: lang.SeverityWarn, Lang: "python",
+		File: "src/b.py", Line: 10, Detail: "wide",
+	})
+	scan := &WorkspaceScan{
+		RootDir:  ".",
+		Findings: findings,
+		Duplicates: []graph.DupPair{
+			{FileA: "src/c.py", FileB: "src/d.py", DupLines: 80, ShortFilePct: 40, SampleLineA: 1, SampleLineB: 1},
+		},
+		Hotspots: []HotspotItem{
+			{Kind: "func", Lang: "python", Path: "src/e.py", Line: 20, Symbol: "Big()", Metric: "700 行 · 150 分支", Score: 1300},
+		},
+	}
+	rep := CollectTargets(scan, nil, "local", 10)
+	hasRule := map[string]bool{}
+	hasKind := map[string]bool{}
+	for _, item := range rep.Targets {
+		hasKind[item.Kind] = true
+		if item.Rule != "" {
+			hasRule[item.Rule] = true
+		}
+	}
+	if !hasRule["python/wide-class"] || !hasKind["duplicate"] || !hasKind["hotspot"] {
+		t.Fatalf("noisy warn rule starved other targets: %+v", rep.Targets)
+	}
+}
+
 func newMetricRepo(t *testing.T) (string, func(...string), func(string, string)) {
 	t.Helper()
 	dir := t.TempDir()

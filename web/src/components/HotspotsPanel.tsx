@@ -43,10 +43,11 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
     const list = items as HotspotItem[];
     const maxScore = Math.max(1, list[0]?.score || 1);
     return list.map((h, i) => {
-      const pct = Math.max(8, Math.round((h.score / maxScore) * 100));
+      const score = h.score ?? 0;
+      const pct = Math.max(8, Math.round((score / maxScore) * 100));
       return (
         <RowShell key={`${h.path}:${h.line}:${i}`} href={fileHref(repoUrl, branch, h.path, h.line)}>
-          <span className={`badge ${LANG_BADGE[h.lang] || "badge-amber"}`}>{langDisplay(h.lang)}</span>
+          <span className={`badge ${LANG_BADGE[h.lang] || "badge-amber"}`}>{langDisplay(h.lang || "")}</span>
           <div className="file-main">
             <span className="file-path" title={`${h.path}:${h.line}`}>{h.path}</span>
             <span className="file-sym">{h.symbol}</span>
@@ -78,22 +79,25 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
 
   if (tab === "subsystems") {
     const list = items as SubsystemGrowthItem[];
-    const maxAbs = Math.max(1, ...list.map((s) => Math.abs(s.deltaLoc)));
-    return list.map((s) => {
-      const pct = Math.max(6, Math.round((Math.abs(s.deltaLoc) / maxAbs) * 100));
-      const barCol = s.deltaLoc < 0 ? "var(--green)" : "var(--amber)";
+    const maxAbs = Math.max(1, ...list.map((s) => Math.abs(s.deltaLoc ?? 0)));
+    return list.map((s, i) => {
+      const deltaLoc = s.deltaLoc ?? 0;
+      const deltaPct = s.deltaPct ?? 0;
+      const loc = s.loc ?? 0;
+      const pct = Math.max(6, Math.round((Math.abs(deltaLoc) / maxAbs) * 100));
+      const barCol = deltaLoc < 0 ? "var(--green)" : "var(--amber)";
       return (
-        <RowShell key={s.module}>
-          <span className={`badge ${LANG_BADGE[s.lang] || "badge-amber"}`}>{langDisplay(s.lang)}</span>
+        <RowShell key={s.module || i}>
+          <span className={`badge ${LANG_BADGE[s.lang] || "badge-amber"}`}>{langDisplay(s.lang || "")}</span>
           <div className="file-main">
             <span className="file-path" title={s.module}>{s.module}</span>
-            <span className="file-sym">现 {s.loc.toLocaleString("en-US")} 行</span>
+            <span className="file-sym">现 {loc.toLocaleString("en-US")} 行</span>
           </div>
           <div className="bar-track">
             <div className="bar-fill" style={{ width: `${pct}%`, background: barCol }} />
           </div>
-          <span className="loc-num mono" style={{ color: s.deltaLoc < 0 ? "var(--green-ink)" : "var(--ink-strong)" }}>
-            {fmtSignedK(s.deltaLoc)} ({s.deltaPct > 0 ? `+${s.deltaPct}%` : `${s.deltaPct}%`})
+          <span className="loc-num mono" style={{ color: deltaLoc < 0 ? "var(--green-ink)" : "var(--ink-strong)" }}>
+            {fmtSignedK(deltaLoc)} ({deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`})
           </span>
         </RowShell>
       );
@@ -103,12 +107,13 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
   if (tab === "monoliths") {
     const list = items as MonolithItem[];
     const maxLoc = Math.max(1, list[0]?.loc || 1);
-    return list.map((m) => {
-      const pct = Math.max(8, Math.round((m.loc / maxLoc) * 100));
-      const over = m.loc >= 1000;
+    return list.map((m, i) => {
+      const loc = m.loc ?? 0;
+      const pct = Math.max(8, Math.round((loc / maxLoc) * 100));
+      const over = loc >= 1000;
       return (
-        <RowShell key={m.path} href={fileHref(repoUrl, branch, m.path)}>
-          <span className={`badge ${LANG_BADGE[m.lang] || "badge-amber"}`}>{langDisplay(m.lang)}</span>
+        <RowShell key={m.path || i} href={fileHref(repoUrl, branch, m.path)}>
+          <span className={`badge ${LANG_BADGE[m.lang] || "badge-amber"}`}>{langDisplay(m.lang || "")}</span>
           <div className="file-main">
             <span className="file-path" title={m.path}>{m.path}</span>
           </div>
@@ -116,7 +121,7 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
             <div className="bar-fill" style={{ width: `${pct}%`, background: over ? "var(--danger)" : "var(--amber)" }} />
           </div>
           <span className="loc-num mono" style={{ color: over ? "var(--danger-ink)" : "var(--ink-strong)" }}>
-            {m.loc.toLocaleString("en-US")} 行
+            {loc.toLocaleString("en-US")} 行
           </span>
         </RowShell>
       );
@@ -124,20 +129,24 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
   }
 
   const list = items as DupPairItem[];
-  return list.map((d, i) => (
-    <RowShell key={`${d.fileA}-${d.fileB}-${i}`}>
-      <span className="badge badge-purple mono">{d.dupLines} 行</span>
-      <div className="file-main">
-        <span className="file-path" title={`${d.fileA}:${d.sampleLineA} ↔ ${d.fileB}:${d.sampleLineB}`}>
-          {d.fileA} ↔ {d.fileB}
-        </span>
-      </div>
-      <div className="bar-track">
-        <div className="bar-fill" style={{ width: `${d.similarity}%`, background: d.similarity >= 45 ? "var(--danger)" : "var(--amber)" }} />
-      </div>
-      <span className="loc-num mono" title="两文件重复行数的较小值 ÷ 较短文件的归一化行数">占较短文件 {d.similarity}%</span>
-    </RowShell>
-  ));
+  return list.map((d, i) => {
+    const dupLines = d.dupLines ?? 0;
+    const similarity = d.similarity ?? 0;
+    return (
+      <RowShell key={`${d.fileA}-${d.fileB}-${i}`}>
+        <span className="badge badge-purple mono">{dupLines} 行</span>
+        <div className="file-main">
+          <span className="file-path" title={`${d.fileA}:${d.sampleLineA} ↔ ${d.fileB}:${d.sampleLineB}`}>
+            {d.fileA} ↔ {d.fileB}
+          </span>
+        </div>
+        <div className="bar-track">
+          <div className="bar-fill" style={{ width: `${similarity}%`, background: similarity >= 45 ? "var(--danger)" : "var(--amber)" }} />
+        </div>
+        <span className="loc-num mono" title="两文件重复行数的较小值 ÷ 较短文件的归一化行数">占较短文件 {similarity}%</span>
+      </RowShell>
+    );
+  });
 }
 
 // Keep the tab and its rows together. React renders a newly selected tab
@@ -156,7 +165,7 @@ export function useHotspotRows(repoId: string, refreshKey: number, params: Hotsp
   }, [repoId, refreshKey, tab, lang, severity, q, limit, offset, rulePrefix, pathPrefix]);
 
   const current = result?.tab === tab ? result : undefined;
-  const status = result === null ? "加载失败" : current ? `共 ${current.total} 项` : "加载中…";
+  const status = result === null ? "加载失败" : current ? `共 ${current.total ?? 0} 项` : "加载中…";
   return { status, items: current?.items ?? [], empty: current ? "当前筛选条件下无命中的项目" : status };
 }
 

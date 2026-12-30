@@ -138,7 +138,7 @@ var (
 		"go":     {"/server"},
 		"ts":     {"/app", "/pages"},
 		"java":   {".web", ".api"},
-		"python": {"/cli", "/api", "/server"},
+		"python": {"/cli", "/api", "/server", "/app"},
 		"rust":   {"/src"},
 		"swift":  {"/app"},
 	}
@@ -152,7 +152,7 @@ var (
 	foundationSuffixes = map[string][]string{
 		"go":     {"/store", "/runtime", "/procutil", "/sqliteutil", "/applog", "/i18n", "/util", "/common", "/pkg", "/lang", "/graph"},
 		"ts":     {"/lib", "/ui", "/components/ui", "/utils", "/types", "/styles"},
-		"python": {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
+		"python": {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core", "/foundation"},
 		"rust":   {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
 		"swift":  {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
 	}

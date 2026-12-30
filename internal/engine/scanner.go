@@ -156,7 +156,7 @@ func listWorkspaceFiles(rootDir string, spec *RepoSpec) ([]string, error) {
 		rel, _ := filepath.Rel(rootDir, p)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if registry.ShouldIgnorePath(rel) {
+			if p != rootDir && registry.ShouldIgnorePath(rel) {
 				return filepath.SkipDir
 			}
 			return nil

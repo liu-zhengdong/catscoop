@@ -68,6 +68,39 @@ def test_ok():
 	if m.DepEdges != 1 || len(topo.Edges) != 1 {
 		t.Errorf("expected 1 python dep edge platform->cases, got depEdges=%d topoEdges=%d", m.DepEdges, len(topo.Edges))
 	}
+
+	// PEP 517 src/<pkg>/<layer>/... keeps layer buckets separate, ignores third_party,
+	// and excludes test-file noqa/TODO markers from production DebtMarkers.
+	if got := registry.DetectLanguage("third_party/vendored/mod.py"); got != "" {
+		t.Errorf("expected third_party/ to be ignored, got %q", got)
+	}
+	pyApp, _ := registry.Analyze("src/demoapp/app/main.py", []byte("from demoapp.service.core import run\nfrom demoapp.app.helper import fmt\n# TODO: prod debt\n"))
+	pyAppHelper, _ := registry.Analyze("src/demoapp/app/helper.py", []byte("def fmt(): return 'ok'\n"))
+	pySvc, _ := registry.Analyze("src/demoapp/service/core.py", []byte("from demoapp.foundation.cfg import CFG\ndef run(): return CFG\n"))
+	pyFound, _ := registry.Analyze("src/demoapp/foundation/cfg.py", []byte("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from demoapp.service.core import run\nCFG = 1\n"))
+	pyTestDebt, _ := registry.Analyze("tests/test_debt.py", []byte("def test_x(): # noqa: E501\n    # TODO: test only\n    assert True # type: ignore\n"))
+	if pyApp.Module != "src/demoapp/app" || pySvc.Module != "src/demoapp/service" || pyFound.Module != "src/demoapp/foundation" {
+		t.Fatalf("unexpected python src-layout modules: app=%q svc=%q found=%q", pyApp.Module, pySvc.Module, pyFound.Module)
+	}
+	if pyTestDebt.DebtMarkers != 0 {
+		t.Errorf("expected test file DebtMarkers=0, got %d", pyTestDebt.DebtMarkers)
+	}
+	m2, topo2, inners2 := graph.BuildSnapshot(map[string]*lang.FileIR{
+		pyApp.Path:       &pyApp,
+		pyAppHelper.Path: &pyAppHelper,
+		pySvc.Path:       &pySvc,
+		pyFound.Path:     &pyFound,
+		pyTestDebt.Path:  &pyTestDebt,
+	}, nil, true)
+	if m2.DebtMarkers != 1 {
+		t.Errorf("expected prod-only DebtMarkers=1, got %d", m2.DebtMarkers)
+	}
+	if topo2.TotalEdges != 2 || topo2.NetEdges != 0 {
+		t.Errorf("expected 2 healthy cross-layer python edges (app->service->foundation), got total=%d net=%d", topo2.TotalEdges, topo2.NetEdges)
+	}
+	if appInner := inners2["src/demoapp/app"]; len(appInner.Edges) != 1 {
+		t.Errorf("expected 1 intra-module edge inside src/demoapp/app, got %+v", appInner.Edges)
+	}
 }
 
 func TestRustASTAndTopology(t *testing.T) {
