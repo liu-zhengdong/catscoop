@@ -91,18 +91,20 @@ export async function fetchPerf(id: string): Promise<PerfReport> {
   return reqJSON(`/api/repos/${encodeURIComponent(id)}/perf`);
 }
 
+export interface HotspotParams {
+  tab: string;
+  lang?: string;
+  severity?: string;
+  rulePrefix?: string;
+  pathPrefix?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
 function filterStaticHotspots<T>(
   all: unknown[],
-  params: {
-    tab: string;
-    lang?: string;
-    severity?: string;
-    rulePrefix?: string;
-    pathPrefix?: string;
-    q?: string;
-    limit?: number;
-    offset?: number;
-  },
+  params: HotspotParams,
 ): HotspotsResponse<T> {
   const lf = (params.lang || "").toLowerCase();
   const sf = (params.severity || "").toLowerCase();
@@ -165,16 +167,7 @@ function filterStaticHotspots<T>(
 
 export async function fetchHotspots<T>(
   id: string,
-  params: {
-    tab: string;
-    lang?: string;
-    severity?: string;
-    rulePrefix?: string;
-    pathPrefix?: string;
-    q?: string;
-    limit?: number;
-    offset?: number;
-  },
+  params: HotspotParams,
 ): Promise<HotspotsResponse<T>> {
   if (IS_STATIC_MODE) {
     const key = `${id}:${params.tab}`;

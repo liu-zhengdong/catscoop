@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
-import { fetchHotspots } from "../lib/api";
+import { fetchHotspots, type HotspotParams } from "../lib/api";
 import { fmtSignedK, langDisplay } from "../lib/metrics";
-import type { DupPairItem, FindingItem, HotspotItem, MonolithItem, SubsystemGrowthItem } from "../lib/types";
+import type { DupPairItem, FindingItem, HotspotItem, HotspotsResponse, MonolithItem, SubsystemGrowthItem } from "../lib/types";
 
 interface HotspotsPanelProps {
   repoId: string;
@@ -140,36 +140,34 @@ export function renderHotspotRows(tab: HotspotTabKey, items: unknown[], repoUrl?
   ));
 }
 
+// Keep the tab and its rows together. React renders a newly selected tab
+// before its request starts, when rows from the previous tab still exist.
+export function useHotspotRows(repoId: string, refreshKey: number, params: HotspotParams) {
+  const { tab, lang, severity, q, limit, offset, rulePrefix, pathPrefix } = params;
+  const [result, setResult] = useState<HotspotsResponse<unknown> | null>();
+
+  useEffect(() => {
+    let cancelled = false;
+    setResult(undefined);
+    fetchHotspots(repoId, { tab, lang, severity, q, limit, offset, rulePrefix, pathPrefix })
+      .then((res) => { if (!cancelled) setResult(res); })
+      .catch(() => { if (!cancelled) setResult(null); });
+    return () => { cancelled = true; };
+  }, [repoId, refreshKey, tab, lang, severity, q, limit, offset, rulePrefix, pathPrefix]);
+
+  const current = result?.tab === tab ? result : undefined;
+  const status = result === null ? "加载失败" : current ? `共 ${current.total} 项` : "加载中…";
+  return { status, items: current?.items ?? [], empty: current ? "当前筛选条件下无命中的项目" : status };
+}
+
 export function HotspotsPanel({ repoId, availableLangs, refreshKey, repoUrl, branch }: HotspotsPanelProps) {
   const [tab, setTab] = useState<HotspotTabKey>("hotspots");
   const [lang, setLang] = useState("all");
   const [severity, setSeverity] = useState("all");
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [total, setTotal] = useState(0);
-  const [items, setItems] = useState<unknown[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    fetchHotspots(repoId, { tab, lang, severity: tab === "findings" ? severity : "all", q: query.trim(), limit: 30, offset: 0 })
-      .then((res) => {
-        if (!cancelled) {
-          setTotal(res.total);
-          setItems(res.items || []);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setTotal(0);
-          setItems([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [repoId, tab, lang, severity, query, refreshKey]);
+  const { status, items, empty } = useHotspotRows(repoId, refreshKey, {
+    tab, lang, severity: tab === "findings" ? severity : "all", q: query.trim(), limit: 30,
+  });
 
   return (
     <div className="card card-pad">
@@ -189,7 +187,7 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey, repoUrl, bra
             </button>
           ))}
         </div>
-        <span className="mono section-sub">{loading ? "加载中…" : `共 ${total} 项`}</span>
+        <span className="mono section-sub">{status}</span>
       </div>
 
       <div className="filter-row">
@@ -223,7 +221,7 @@ export function HotspotsPanel({ repoId, availableLangs, refreshKey, repoUrl, bra
 
       <div className="clean-list" style={{ maxHeight: 420, overflowY: "auto" }}>
         {items.length === 0 ? (
-          <div className="empty-state">{loading ? "正在查询…" : "当前筛选条件下无命中的问题项"}</div>
+          <div className="empty-state">{empty}</div>
         ) : (
           renderHotspotRows(tab, items, repoUrl, branch)
         )}

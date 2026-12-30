@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { fetchHotspots } from "../lib/api";
 import { buildMetricCatalog, type MetricDef } from "../lib/metrics";
 import type { OverviewResponse, ViewBlockSpec, ViewSpec } from "../lib/types";
-import { renderHotspotRows, type HotspotTabKey } from "./HotspotsPanel";
+import { renderHotspotRows, useHotspotRows, type HotspotTabKey } from "./HotspotsPanel";
 import { KpiStrip } from "./KpiStrip";
 import { TrendChart } from "./TrendChart";
 
@@ -28,34 +27,14 @@ function FilteredListBlock({
   branch?: string;
 }) {
   const tab: HotspotTabKey = block.type === "findings" ? "findings" : block.tab || "hotspots";
-  const [items, setItems] = useState<unknown[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    fetchHotspots<unknown>(repoId, {
-      tab,
-      lang: block.lang || "all",
-      severity: tab === "findings" ? block.severity || "all" : undefined,
-      rulePrefix: block.rulePrefix,
-      pathPrefix: block.pathPrefix,
-      limit: block.limit || 20,
-    })
-      .then((res) => {
-        if (!cancelled) {
-          setItems(res.items || []);
-          setTotal(res.total || 0);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [repoId, tab, block.lang, block.severity, block.rulePrefix, block.pathPrefix, block.limit, refreshKey]);
+  const { status, items, empty } = useHotspotRows(repoId, refreshKey, {
+    tab,
+    lang: block.lang || "all",
+    severity: tab === "findings" ? block.severity || "all" : undefined,
+    rulePrefix: block.rulePrefix,
+    pathPrefix: block.pathPrefix,
+    limit: block.limit || 20,
+  });
 
   const fallbackTitle = tab === "findings" ? "规则与探针发现" : "病灶排行";
 
@@ -69,12 +48,12 @@ function FilteredListBlock({
           )}
         </div>
         <span className="mono" style={{ fontSize: 12, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
-          {loading ? "加载中…" : `共 ${total} 项`}
+          {status}
         </span>
       </div>
       <div className="clean-list" style={{ maxHeight: 400, overflowY: "auto" }}>
         {items.length === 0 ? (
-          <div className="empty-state">{loading ? "正在查询…" : "当前筛选条件下零告警"}</div>
+          <div className="empty-state">{empty}</div>
         ) : (
           renderHotspotRows(tab, items, repoUrl, branch)
         )}
