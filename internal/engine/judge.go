@@ -4,13 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/catscoop/internal/lang/registry"
 	"github.com/liu-zhengdong/catscoop/internal/store"
 )
 
@@ -58,14 +56,10 @@ type JudgeReport struct {
 	Hints         []GuidanceHint `json:"hints,omitempty"`
 }
 
-// ScanGitRef scans a historical git ref purely in memory (without checking it out
-// or touching the user's working tree).
-func ScanGitRef(rootDir, ref string) (*WorkspaceScan, string, error) {
+// Compare the ref in memory under the same source filters and probes as the workspace.
+func (current *WorkspaceScan) scanGitRef(ref string) (*WorkspaceScan, string, error) {
 	t0 := time.Now()
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return nil, "", err
-	}
+	absRoot, spec := current.RootDir, current.Spec
 	shaOut, err := runGit(absRoot, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
 		return nil, "", fmt.Errorf("无法解析基线引用 %q：%w", ref, err)
@@ -80,7 +74,7 @@ func ScanGitRef(rootDir, ref string) (*WorkspaceScan, string, error) {
 	shaByPath := make(map[string]string, len(entries))
 	shas := make([]string, 0, len(entries))
 	for _, te := range entries {
-		if registry.DetectLanguage(te.Path) != "" {
+		if spec.includesSource(te.Path) {
 			paths = append(paths, te.Path)
 			shaByPath[te.Path] = te.BlobSHA
 			shas = append(shas, te.BlobSHA)
@@ -90,7 +84,7 @@ func ScanGitRef(rootDir, ref string) (*WorkspaceScan, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	scan := buildWorkspaceScan(absRoot, paths, func(rel string) []byte {
+	scan := buildWorkspaceScan(absRoot, spec, current.HasSpec, paths, func(rel string) []byte {
 		return blobs[shaByPath[rel]]
 	}, t0)
 	return scan, baseSHA, nil
@@ -114,13 +108,13 @@ func JudgeWorkspace(rootDir string, opts JudgeOptions) (*JudgeReport, error) {
 		return nil, err
 	}
 
-	baseScan, baseSHA, err := ScanGitRef(curScan.RootDir, opts.BaseRef)
+	baseScan, baseSHA, err := curScan.scanGitRef(opts.BaseRef)
 	if err != nil {
 		return nil, err
 	}
 	// Overlay stored probe measurements for baseSHA from local SQLite if present.
 	overlayStoredBaseMetrics(opts.DBPath, curScan.RootDir, baseSHA, baseScan)
-	if err := applyLoadedSpec(baseScan, curScan.Spec, curScan.HasSpec, false, opts.Stage); err != nil {
+	if err := ApplyWorkspaceSpec(baseScan, false, opts.Stage); err != nil {
 		return nil, err
 	}
 

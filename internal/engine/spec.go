@@ -26,6 +26,7 @@ type RepoSpec struct {
 	Brand    *BrandSpec                `json:"brand,omitempty"`
 	Authors  map[string]AuthorOverride `json:"authors,omitempty"`
 	Topology *graph.TopologyConfig     `json:"topology,omitempty"`
+	Exclude  []string                  `json:"exclude,omitempty"`
 	Metrics  []MetricSpec              `json:"metrics,omitempty"`
 	Probes   []ProbeSpec               `json:"probes,omitempty"`
 	Views    []ViewSpec                `json:"views,omitempty"`
@@ -145,6 +146,7 @@ type BlockSpec struct {
 // RepoSpecSummary is the safe declarative subset exposed to the web UI (no probe shell cmds).
 type RepoSpecSummary struct {
 	HasFile     bool         `json:"hasFile"`
+	Exclude     []string     `json:"exclude,omitempty"`
 	Brand       *BrandSpec   `json:"brand,omitempty"`
 	Metrics     []MetricSpec `json:"metrics,omitempty"`
 	Views       []ViewSpec   `json:"views,omitempty"`
@@ -271,7 +273,21 @@ func resolveGuideFiles(rootDir string, spec *RepoSpec) error {
 	return nil
 }
 
+func validatePatterns(groups ...[]string) error {
+	for _, patterns := range groups {
+		for _, pat := range patterns {
+			if _, err := path.Match(pat, ""); err != nil || strings.TrimSpace(pat) == "" {
+				return fmt.Errorf("无效匹配模式 %q", pat)
+			}
+		}
+	}
+	return nil
+}
+
 func normalizeSpec(spec *RepoSpec) error {
+	if err := validatePatterns(spec.Exclude); err != nil {
+		return fmt.Errorf("exclude: %w", err)
+	}
 	if spec.Version <= 0 {
 		spec.Version = 1
 	}
@@ -375,12 +391,8 @@ func normalizeGuides(spec *RepoSpec) error {
 			}
 			g.On[j] = v
 		}
-		for _, pats := range [][]string{g.Match, g.Paths} {
-			for _, pat := range pats {
-				if _, err := path.Match(pat, ""); err != nil || strings.TrimSpace(pat) == "" {
-					return fmt.Errorf("guide %q 包含无效匹配模式 %q", g.ID, pat)
-				}
-			}
+		if err := validatePatterns(g.Match, g.Paths); err != nil {
+			return fmt.Errorf("guide %q 包含%w", g.ID, err)
 		}
 		if g.When != "" {
 			if _, _, err := InspectCondition(g.When); err != nil {
@@ -442,13 +454,7 @@ func normalizeProbe(p *ProbeSpec) error {
 		if p.Metric == "" {
 			p.Metric = p.ID
 		}
-		for _, patterns := range [][]string{p.From, p.Forbid, p.Paths, p.Exclude} {
-			for _, pat := range patterns {
-				if _, err := path.Match(pat, ""); err != nil || strings.TrimSpace(pat) == "" {
-					return fmt.Errorf("无效匹配模式 %q", pat)
-				}
-			}
-		}
+		return validatePatterns(p.From, p.Forbid, p.Paths, p.Exclude)
 	}
 	return nil
 }
@@ -476,6 +482,7 @@ func (s *RepoSpec) Summary(hasFile bool) RepoSpecSummary {
 	}
 	return RepoSpecSummary{
 		HasFile:     hasFile,
+		Exclude:     s.Exclude,
 		Brand:       s.Brand,
 		Metrics:     metrics,
 		Views:       s.Views,

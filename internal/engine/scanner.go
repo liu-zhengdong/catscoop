@@ -129,14 +129,18 @@ func RepoIDForPath(absPath string) string {
 	return prefix + "-" + hex.EncodeToString(h[:3])
 }
 
-func listWorkspaceFiles(rootDir string) ([]string, error) {
+func (spec *RepoSpec) includesSource(rel string) bool {
+	return registry.DetectLanguage(rel) != "" && !matchAnyPattern(rel, spec.Exclude)
+}
+
+func listWorkspaceFiles(rootDir string, spec *RepoSpec) ([]string, error) {
 	if out, err := runGit(rootDir, "ls-files", "-z", "--cached", "--others", "--exclude-standard"); err == nil {
 		var files []string
 		for _, rec := range strings.Split(string(out), "\x00") {
 			if rec == "" {
 				continue
 			}
-			if registry.DetectLanguage(rec) != "" {
+			if spec.includesSource(rec) {
 				files = append(files, rec)
 			}
 		}
@@ -149,15 +153,15 @@ func listWorkspaceFiles(rootDir string) ([]string, error) {
 		if err != nil {
 			return nil
 		}
+		rel, _ := filepath.Rel(rootDir, p)
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if registry.ShouldIgnorePath(d.Name()) {
+			if registry.ShouldIgnorePath(rel) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		rel, _ := filepath.Rel(rootDir, p)
-		rel = filepath.ToSlash(rel)
-		if registry.DetectLanguage(rel) != "" {
+		if spec.includesSource(rel) {
 			files = append(files, rel)
 		}
 		return nil
@@ -173,11 +177,15 @@ func ScanWorkspace(rootDir string) (*WorkspaceScan, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths, err := listWorkspaceFiles(absRoot)
+	spec, hasSpec, err := LoadRepoSpec(absRoot)
 	if err != nil {
 		return nil, err
 	}
-	return buildWorkspaceScan(absRoot, paths, func(rel string) []byte {
+	paths, err := listWorkspaceFiles(absRoot, spec)
+	if err != nil {
+		return nil, err
+	}
+	return buildWorkspaceScan(absRoot, spec, hasSpec, paths, func(rel string) []byte {
 		src, err := os.ReadFile(filepath.Join(absRoot, filepath.FromSlash(rel)))
 		if err != nil {
 			return nil
@@ -186,7 +194,7 @@ func ScanWorkspace(rootDir string) (*WorkspaceScan, error) {
 	}, t0), nil
 }
 
-func buildWorkspaceScan(absRoot string, paths []string, readSrc func(rel string) []byte, t0 time.Time) *WorkspaceScan {
+func buildWorkspaceScan(absRoot string, spec *RepoSpec, hasSpec bool, paths []string, readSrc func(rel string) []byte, t0 time.Time) *WorkspaceScan {
 	results := analyzeFiles(len(paths), func(i int) (string, []byte) { return paths[i], readSrc(paths[i]) })
 	fileMap := make(map[string]*lang.FileIR, len(paths))
 	dup := graph.NewDuplicationTracker()
@@ -200,15 +208,13 @@ func buildWorkspaceScan(absRoot string, paths []string, readSrc func(rel string)
 		}
 	}
 
-	var topoCfg *graph.TopologyConfig
-	if spec, _, err := LoadRepoSpec(absRoot); err == nil && spec != nil {
-		topoCfg = spec.Topology
-	}
-	metrics, outer, inners := graph.BuildSnapshot(fileMap, dup, true, topoCfg)
+	metrics, outer, inners := graph.BuildSnapshot(fileMap, dup, true, spec.Topology)
 	hotspots, monoliths, findings := buildHeadArtifacts(fileMap)
 
 	return &WorkspaceScan{
 		RootDir:       absRoot,
+		Spec:          spec,
+		HasSpec:       hasSpec,
 		Files:         fileMap,
 		Metrics:       metrics,
 		OuterTopology: outer,
@@ -423,7 +429,7 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	if err != nil {
 		return nil, err
 	}
-	config, _ := json.Marshal([]any{lang.AnalyzerVersion, spec.Topology, spec.Probes})
+	config, _ := json.Marshal([]any{lang.AnalyzerVersion, spec.Topology, spec.Probes, spec.Exclude})
 	scanKey := fmt.Sprintf("%x", sha1.Sum(config))
 	if !opts.Force {
 		if existing, err := st.GetRepo(repoID); err == nil && existing != nil && existing.HeadSHA == headSHA && existing.CommitCount >= len(events) && existing.ScanStatus == "ready" && st.ScanKey(repoID) == scanKey {
@@ -453,7 +459,7 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	neededMap := map[store.BlobCacheKey]struct{}{}
 	docSHAs := map[string]bool{}
 	for _, te := range baseTree {
-		if registry.DetectLanguage(te.Path) != "" {
+		if spec.includesSource(te.Path) {
 			neededMap[store.BlobCacheKey{BlobSHA: te.BlobSHA, RelPath: te.Path}] = struct{}{}
 		} else if bootDocFiles[te.Path] {
 			docSHAs[te.BlobSHA] = true
@@ -462,7 +468,7 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 	for _, ev := range events[1:] {
 		for _, ch := range ev.RawChanges {
 			if ch.NewPath != "" && ch.NewSHA != "" {
-				if registry.DetectLanguage(ch.NewPath) != "" {
+				if spec.includesSource(ch.NewPath) {
 					neededMap[store.BlobCacheKey{BlobSHA: ch.NewSHA, RelPath: ch.NewPath}] = struct{}{}
 				} else if bootDocFiles[ch.NewPath] {
 					docSHAs[ch.NewSHA] = true

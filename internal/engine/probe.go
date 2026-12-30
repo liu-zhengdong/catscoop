@@ -660,15 +660,7 @@ func execCmdProbe(rootDir string, p ProbeSpec, stdinData []byte) (*ProbeOutput, 
 
 // ApplyWorkspaceSpec always evaluates applicable IR probes, including on judge's base ref.
 func ApplyWorkspaceSpec(scan *WorkspaceScan, runProbes bool, stage string) error {
-	spec, hasSpec, err := LoadRepoSpec(scan.RootDir)
-	if err != nil {
-		return err
-	}
-	return applyLoadedSpec(scan, spec, hasSpec, runProbes, stage)
-}
-
-func applyLoadedSpec(scan *WorkspaceScan, spec *RepoSpec, hasSpec, runProbes bool, stage string) error {
-	scan.Spec, scan.HasSpec = spec, hasSpec
+	spec := scan.Spec
 	if _, err := orderedFormulas(spec.Metrics); err != nil {
 		return err
 	}

@@ -84,6 +84,7 @@ export interface BrandSpec {
 
 export interface RepoSpecSummary {
   hasFile: boolean;
+  exclude?: string[];
   brand?: BrandSpec;
   metrics?: CustomMetricSpec[];
   views?: ViewSpec[];

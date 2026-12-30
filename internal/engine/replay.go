@@ -86,7 +86,7 @@ func replayCommitStream(
 		isFix := fixSubjectRe.MatchString(ev.Subject) || strings.Contains(ev.Subject, "修复")
 		innerFixes := len(innerFixRe.FindAllStringIndex(ev.Body, -1))
 
-		addTot, delTot, bizAdd, bizDel, shortDel, wsBytes, reworkTouches, numAdr := tallyNumstats(
+		addTot, delTot, bizAdd, bizDel, shortDel, wsBytes, reworkTouches, numAdr := spec.tallyNumstats(
 			idx, recentStart, isFix, ev.Numstats, curFiles, lastTouch, fileChurn,
 		)
 		adrChanged = adrChanged || numAdr
@@ -240,7 +240,7 @@ func applyCommitChanges(
 	return adrChanged
 }
 
-func tallyNumstats(
+func (spec *RepoSpec) tallyNumstats(
 	idx, recentStart int,
 	isFix bool,
 	stats []numstatChange,
@@ -268,7 +268,7 @@ func tallyNumstats(
 		if ir := curFiles[target]; ir != nil {
 			wsBytes += ir.Bytes
 		}
-		if registry.DetectLanguage(target) == "" || registry.IsTestFile(target) {
+		if !spec.includesSource(target) || registry.IsTestFile(target) {
 			continue
 		}
 		bizAdd += ns.Added

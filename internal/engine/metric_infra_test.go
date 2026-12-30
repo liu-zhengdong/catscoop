@@ -466,9 +466,56 @@ func TestIRScopeAndLineNumbers(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, DefaultSpecFile), []byte(`{"probes":[`+cfg+`]}`), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := ApplyWorkspaceSpec(scan, false, "local"); err == nil {
+		if current, err := ScanWorkspace(dir); err == nil && ApplyWorkspaceSpec(current, false, "local") == nil {
 			t.Error("accepted", cfg)
 		}
+	}
+}
+
+func TestSourceScopeAcrossWorkspaceAndHistory(t *testing.T) {
+	t.Parallel()
+	dir, git, write := newMetricRepo(t)
+	write("src/prototypes/live.js", "export const live = true\n")
+	write("docs/prototypes/mock.ts", "app.get('/mock', handler)\n")
+	write("demo/main.go", "package demo\n")
+	git("add", ".")
+	git("commit", "-m", "first")
+	write("src/lib/a.gen.ts", "app.get('/generated', handler)\n")
+	git("add", ".")
+	git("commit", "-m", "generate")
+	st, err := store.Open(filepath.Join(dir, "scan.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if first, err := ScanRepoHistory(st, dir, ScanOptions{}); err != nil || first.BlobsTotal != 3 {
+		t.Fatalf("default scope: %+v err=%v", first, err)
+	}
+	write(DefaultSpecFile, `{"exclude":["demo/", "**/*.gen.ts"]}`)
+	live, err := ScanWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _, err := live.scanGitRef("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scan := range []*WorkspaceScan{live, base} {
+		if len(scan.Files) != 1 || scan.Files["src/prototypes/live.js"] == nil {
+			t.Fatal(scan.Files)
+		}
+	}
+	stats, err := ScanRepoHistory(st, dir, ScanOptions{})
+	if err != nil || stats.SkippedNoDiff || stats.BlobsTotal != 1 || stats.BlobsCached != 1 {
+		t.Fatalf("exclude changed at same HEAD: %+v err=%v", stats, err)
+	}
+	rows, err := st.GetCommits(stats.RepoID, 0)
+	if err != nil || len(rows) != 2 || rows[0].Metrics.BizLOC != 1 || rows[1].Metrics.BizLOC != 1 || rows[1].BizNet != 0 {
+		t.Fatalf("scope leaked into snapshot or churn: %+v err=%v", rows, err)
+	}
+	write(DefaultSpecFile, `{"exclude":["["]}`)
+	if _, err := ScanWorkspace(dir); err == nil {
+		t.Fatal("accepted invalid exclude")
 	}
 }
 

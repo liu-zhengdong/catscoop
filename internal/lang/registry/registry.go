@@ -38,8 +38,10 @@ var ignoredPathSegments = map[string]bool{
 
 func ShouldIgnorePath(relPath string) bool {
 	norm := strings.ReplaceAll(relPath, "\\", "/")
-	for _, seg := range strings.Split(norm, "/") {
-		if ignoredPathSegments[seg] {
+	parts := strings.Split(norm, "/")
+	for i, seg := range parts {
+		// Keep production packages named "prototype" and documentation sites in scope.
+		if ignoredPathSegments[seg] || (i > 0 && parts[i-1] == "docs" && (seg == "prototype" || seg == "prototypes")) {
 			return true
 		}
 	}

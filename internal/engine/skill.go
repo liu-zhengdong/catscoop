@@ -33,6 +33,8 @@ catscoop serve [dir]                                # 启动动态工作台（�
 
 ## 2. 构造任意指标的 3 级阶梯（写配置前先跑 ` + "`catscoop schema --json`" + `）
 
+先确认源码范围。仓库配置顶层可写 ` + "`\"exclude\": [\"examples/\", \"**/*.gen.ts\"]`" + `。改后重跑 scan，历史回放和工作区会使用同一套规则。单个探针的 exclude 只在已选源码内继续筛选。
+
 ### A. 派生与时序窗口公式（零脚本、自动回填全部历史）
 在 ` + "`.catscoop.json`" + ` 的 ` + "`metrics`" + ` 中写 ` + "`expr`" + `：
 - 单点算术：` + "`+ - * / ( )`" + ` 与 ` + "`min / max / abs / round`" + `（可用于单点 ` + "`check`" + ` / ` + "`ratchet`" + `）

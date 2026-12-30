@@ -89,10 +89,6 @@ func BuildRepoSchema(rootDir string) (*RepoSchema, error) {
 	if err != nil {
 		return nil, err
 	}
-	spec, hasSpec, err := LoadRepoSpec(scan.RootDir)
-	if err != nil {
-		return nil, err
-	}
 	mods := make([]string, 0, len(scan.OuterTopology.Modules))
 	for _, m := range scan.OuterTopology.Modules {
 		mods = append(mods, m.ID)
@@ -118,7 +114,7 @@ func BuildRepoSchema(rootDir string) (*RepoSchema, error) {
 		},
 		ViewBlocks:      []string{"kpi_strip", "trend_chart", "findings", "hotspots"},
 		GuideCategories: BuiltinGuideCategories(),
-		Configured:      spec.Summary(hasSpec),
+		Configured:      scan.Spec.Summary(scan.HasSpec),
 	}, nil
 }
 
