@@ -11,13 +11,49 @@ import (
 var (
 	tsRemoteStorePkgs = []string{"ioredis", "redis", "@upstash/redis", "memcached", "etcd3"}
 	tsMutableCtors    = map[string]bool{"Map": true, "Set": true, "WeakMap": true, "WeakSet": true}
-	tsMutatorMethods  = map[string]bool{"set": true, "add": true, "delete": true, "clear": true}
+	tsMutatorMethods  = map[string]bool{"set": true, "add": true, "delete": true, "clear": true, "push": true, "pop": true, "splice": true, "shift": true, "unshift": true}
 	tsStaticLitTypes  = map[string]bool{"string": true, "number": true, "true": true, "false": true, "null": true}
 	tsStaticCollTypes = map[string]bool{"array": true}
 	tsStaticDepth     = map[string]int{"Set": 1, "Map": 2}
 	tsBindParentTypes = map[string]bool{"variable_declarator": true, "public_field_definition": true, "property_definition": true}
 	tsAsyncSignals    = map[string]bool{"setInterval": true, "addEventListener": true}
 )
+
+func isLocalImportSpec(spec string) bool {
+	return strings.HasPrefix(spec, ".") || strings.HasPrefix(spec, "@/") || strings.HasPrefix(spec, "~/")
+}
+
+func isExportedDeclNode(n *gts.Node, l *gts.Language) bool {
+	for cur := n.Parent(); cur != nil; cur = cur.Parent() {
+		ct := cur.Type(l)
+		if ct == "export_statement" {
+			return true
+		}
+		if ct == "program" || funcNodeTypes[ct] {
+			return false
+		}
+	}
+	return false
+}
+
+func rootIdentText(n *gts.Node, l *gts.Language, src []byte) string {
+	for n != nil {
+		nt := n.Type(l)
+		if nt == "identifier" {
+			return n.Text(src)
+		}
+		if nt == "member_expression" || nt == "subscript_expression" {
+			n = n.ChildByFieldName("object", l)
+			continue
+		}
+		if nt == "parenthesized_expression" && n.NamedChildCount() > 0 {
+			n = n.NamedChild(0)
+			continue
+		}
+		return ""
+	}
+	return ""
+}
 
 func isTSRemoteStoreImport(spec string) bool {
 	return lang.MatchesPkgPrefix(spec, tsRemoteStorePkgs, "/")

@@ -101,6 +101,9 @@ type SnapshotMetrics struct {
 	TestSkips          int            `json:"testSkips"`
 	DupLines           int            `json:"dupLines"`
 	DupRate            float64        `json:"dupRate"`
+	SharedStateSpread  int            `json:"sharedStateSpread,omitempty"`
+	MaxStateFileSpread int            `json:"maxStateFileSpread,omitempty"`
+	MaxHostFileSpread  int            `json:"maxHostFileSpread,omitempty"`
 	LangLOC            map[string]int `json:"langLoc"`
 	LangTests          map[string]int `json:"langTests"`
 }
@@ -395,6 +398,10 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 	m.MaxChainDepth = len(longestChain)
 	m.CycleNodes = cycleNodes
 	m.CycleRate = cycleRate
+	ss := analyzeStateSpread(files, impIdx)
+	m.SharedStateSpread = ss.TotalSpread
+	m.MaxStateFileSpread = ss.MaxStateFiles
+	m.MaxHostFileSpread = ss.MaxHostFiles
 
 	outer := OuterTopology{
 		Modules:         ordered,

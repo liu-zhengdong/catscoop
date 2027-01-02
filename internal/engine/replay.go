@@ -169,6 +169,7 @@ func replayCommitStream(
 				NetCouplingEdges: snapM.NetCouplingEdges, CycleNodes: snapM.CycleNodes, CycleRate: snapM.CycleRate,
 				HardFindings: snapM.HardFindings, WarnFindings: snapM.WarnFindings, DebtMarkers: snapM.DebtMarkers,
 				TestSkips: snapM.TestSkips, DupLines: snapM.DupLines, DupRate: snapM.DupRate,
+				SharedStateSpread: snapM.SharedStateSpread, MaxStateFileSpread: snapM.MaxStateFileSpread, MaxHostFileSpread: snapM.MaxHostFileSpread,
 				BootKB:  math.Round(float64(bootBytes)/1024.0*10) / 10,
 				WsKB:    math.Round(float64(wsBytes)/1024.0*10) / 10,
 				CogTokK: cogTokK, Mass20: mass20, ChurnRate: churnRate, ReworkRate: reworkRate,

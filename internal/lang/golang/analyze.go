@@ -85,6 +85,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 		ir.TopSymbols, ir.RefSymbols = collectFileSymbols(file)
 		extractRoutesAndTables(file, &ir)
 		collectGoStateSurface(file, &ir, relPath, allowed)
+		collectGoStateScope(file, &ir)
 	}
 	pkgInitLits := collectPkgInitFuncLits(file)
 

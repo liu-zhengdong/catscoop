@@ -54,8 +54,8 @@ var builtinGuideRules = []guideRule{
 	{
 		category: "state-sprawl",
 		title:    "收拢状态源",
-		hint:     "先审视能否删减状态层、将多份可变状态归一为单一真源或收敛布尔开关，禁止在旧结构外继续叠锁、缓存或兜底标志位。",
-		match:    []string{"state-sprawl", "legacy-web-states-growth", "new-web-states", "*/dual-state-fallback", "*/flag-explosion", "*/state-overload"},
+		hint:     "先审视能否删减状态层、将多份可变状态归一为单一真源、收口锁与写入口或拆独立子包隔离宿主，禁止在旧结构外继续叠锁、缓存、兜底标志位或跨文件裸摸私有状态。",
+		match:    []string{"state-sprawl", "shared-state-spread", "new-shared-state", "legacy-shared-state-growth", "new-host-span", "legacy-host-span-growth", "sharedStateSpread", "maxStateFileSpread", "maxHostFileSpread", "legacy-web-states-growth", "new-web-states", "*/dual-state-fallback", "*/flag-explosion", "*/state-overload"},
 	},
 	{
 		category: "dep-boundary",
@@ -134,7 +134,7 @@ func firstNonEmpty(vals ...string) string {
 
 // GuidanceContext supplies all diagnostic facts evaluated by the unified guidance engine.
 type GuidanceContext struct {
-	Event    string             // check | targets | judge
+	Event    string // check | targets | judge
 	Spec     *RepoSpec
 	Triggers []string           // hit rule IDs / target kinds / metric keys
 	Paths    []string           // changed files or target paths

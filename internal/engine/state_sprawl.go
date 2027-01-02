@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
+	"github.com/liu-zhengdong/catscoop/internal/graph"
 	"github.com/liu-zhengdong/catscoop/internal/lang"
 )
 
@@ -110,5 +112,102 @@ func collectStateSprawlHotspots(files map[string]*lang.FileIR) []HotspotItem {
 		}
 		return out[i].Symbol < out[j].Symbol
 	})
+	return out
+}
+
+// collectStateSpreadHotspots surfaces packages with high intra-package mutable state
+// cross-file spread or oversized multi-file receiver hosts (un-diluted by package LOC).
+func collectStateSpreadHotspots(spread graph.StateSpreadSummary, existing []HotspotItem) []HotspotItem {
+	type pkgBucket struct {
+		pkg        string
+		lang       string
+		declFile   string
+		pkgSpread  int
+		stateCount int
+		topState   *graph.SharedStateItem
+		topHost    *graph.HostSpanItem
+	}
+	buckets := map[string]*pkgBucket{}
+	ensure := func(pkg, l, declFile string) *pkgBucket {
+		k := l + "::" + pkg
+		b := buckets[k]
+		if b == nil {
+			b = &pkgBucket{pkg: pkg, lang: l, declFile: declFile}
+			buckets[k] = b
+		}
+		if b.declFile == "" {
+			b.declFile = declFile
+		}
+		return b
+	}
+
+	for i := range spread.SharedStates {
+		st := &spread.SharedStates[i]
+		b := ensure(st.Pkg, st.Lang, st.DeclFile)
+		b.pkgSpread += st.Spread
+		b.stateCount++
+		if b.topState == nil || st.Spread > b.topState.Spread || (st.Spread == b.topState.Spread && st.Files > b.topState.Files) {
+			b.topState = st
+			if st.DeclFile != "" {
+				b.declFile = st.DeclFile
+			}
+		}
+	}
+	for i := range spread.HostSpans {
+		h := &spread.HostSpans[i]
+		b := ensure(h.Pkg, h.Lang, h.DeclFile)
+		if b.topHost == nil || h.Files > b.topHost.Files || (h.Files == b.topHost.Files && h.Methods > b.topHost.Methods) {
+			b.topHost = h
+			if b.declFile == "" {
+				b.declFile = h.DeclFile
+			}
+		}
+	}
+
+	existingByMod := map[string]int{}
+	for idx, it := range existing {
+		if it.Kind == "state-sprawl" {
+			existingByMod[it.Lang+"::"+it.Symbol] = idx
+		}
+	}
+
+	out := append([]HotspotItem(nil), existing...)
+	for _, b := range buckets {
+		hasState := b.topState != nil && (b.topState.Files >= 5 || b.pkgSpread >= 25)
+		hasHost := b.topHost != nil && b.topHost.Files >= 10
+		if !hasState && !hasHost {
+			continue
+		}
+		var parts []string
+		score := 0
+		if b.topState != nil && (hasState || b.pkgSpread > 0) {
+			writeNote := ""
+			if b.topState.WriteFiles > 0 {
+				writeNote = fmt.Sprintf("/%d写锁", b.topState.WriteFiles)
+			}
+			parts = append(parts, fmt.Sprintf("%s 跨 %d 文件%s（包内共享税 %d）", b.topState.Symbol, b.topState.Files, writeNote, b.pkgSpread))
+			score = max(score, max(b.topState.Spread*8+b.topState.WriteFiles*10, b.pkgSpread*2))
+		}
+		if b.topHost != nil && hasHost {
+			parts = append(parts, fmt.Sprintf("宿主 %s 跨 %d 文件/%d 方法", b.topHost.Type, b.topHost.Files, b.topHost.Methods))
+			score = max(score, b.topHost.Files*8+b.topHost.Methods/5)
+		}
+		item := HotspotItem{
+			Kind:   "state-sprawl",
+			Lang:   b.lang,
+			Path:   b.declFile,
+			Line:   1,
+			Symbol: b.pkg,
+			Metric: strings.Join(parts, " · "),
+			Score:  score,
+		}
+		if idx, ok := existingByMod[b.lang+"::"+b.pkg]; ok {
+			if item.Score >= out[idx].Score {
+				out[idx] = item
+			}
+		} else {
+			out = append(out, item)
+		}
+	}
 	return out
 }

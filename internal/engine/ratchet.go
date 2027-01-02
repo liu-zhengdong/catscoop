@@ -31,6 +31,11 @@ type RatchetLimits struct {
 	MaxDebtMarkers        int     `json:"maxDebtMarkers"`
 	MaxLayerViolations    int     `json:"maxLayerViolations"`
 	MaxGoSerialTests      *int    `json:"maxGoSerialTests,omitempty"`
+	MaxSharedStateSpread  *int    `json:"maxSharedStateSpread,omitempty"`
+	NewStateMaxFiles      int     `json:"newStateMaxFiles,omitempty"`
+	StateSpreadBuffer     int     `json:"stateSpreadBuffer,omitempty"`
+	NewHostMaxFiles       int     `json:"newHostMaxFiles,omitempty"`
+	HostSpanBuffer        int     `json:"hostSpanBuffer,omitempty"`
 }
 
 type CustomRatchetCap struct {
@@ -47,13 +52,15 @@ func effectiveCustomBuffer(base, absBuf, pctBuf float64) float64 {
 }
 
 type Ratchet struct {
-	Version     int                         `json:"version"`
-	Limits      RatchetLimits               `json:"limits"`
-	Files       map[string]int              `json:"files"`
-	FileBytesKB map[string]float64          `json:"fileBytesKB,omitempty"`
-	Funcs       map[string]int              `json:"funcs"`
-	WebStates   map[string]int              `json:"webStates,omitempty"`
-	Custom      map[string]CustomRatchetCap `json:"custom,omitempty"`
+	Version      int                         `json:"version"`
+	Limits       RatchetLimits               `json:"limits"`
+	Files        map[string]int              `json:"files"`
+	FileBytesKB  map[string]float64          `json:"fileBytesKB,omitempty"`
+	Funcs        map[string]int              `json:"funcs"`
+	WebStates    map[string]int              `json:"webStates,omitempty"`
+	SharedStates map[string]int              `json:"sharedStates,omitempty"`
+	HostSpans    map[string]int              `json:"hostSpans,omitempty"`
+	Custom       map[string]CustomRatchetCap `json:"custom,omitempty"`
 }
 
 type GateViolation struct {

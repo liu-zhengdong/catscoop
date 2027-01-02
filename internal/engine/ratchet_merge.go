@@ -55,13 +55,19 @@ func MergeRatchets(base, ours, theirs *Ratchet) (Ratchet, []string) {
 		MaxDebtMarkers:        mergeInt3Way(bLim.MaxDebtMarkers, hasBase, ours.Limits.MaxDebtMarkers, theirs.Limits.MaxDebtMarkers, true, "maxDebtMarkers", &notes),
 		MaxLayerViolations:    mergeInt3Way(bLim.MaxLayerViolations, hasBase, ours.Limits.MaxLayerViolations, theirs.Limits.MaxLayerViolations, true, "maxLayerViolations", &notes),
 		MaxGoSerialTests:      mergeOptInt3Way(bLim.MaxGoSerialTests, hasBase, ours.Limits.MaxGoSerialTests, theirs.Limits.MaxGoSerialTests, "maxGoSerialTests", &notes),
+		MaxSharedStateSpread:  mergeOptInt3Way(bLim.MaxSharedStateSpread, hasBase, ours.Limits.MaxSharedStateSpread, theirs.Limits.MaxSharedStateSpread, "maxSharedStateSpread", &notes),
+		NewStateMaxFiles:      mergePositiveCap3Way(bLim.NewStateMaxFiles, hasBase, ours.Limits.NewStateMaxFiles, theirs.Limits.NewStateMaxFiles, "newStateMaxFiles", &notes),
+		StateSpreadBuffer:     mergeInt3Way(bLim.StateSpreadBuffer, hasBase, ours.Limits.StateSpreadBuffer, theirs.Limits.StateSpreadBuffer, true, "stateSpreadBuffer", &notes),
+		NewHostMaxFiles:       mergePositiveCap3Way(bLim.NewHostMaxFiles, hasBase, ours.Limits.NewHostMaxFiles, theirs.Limits.NewHostMaxFiles, "newHostMaxFiles", &notes),
+		HostSpanBuffer:        mergeInt3Way(bLim.HostSpanBuffer, hasBase, ours.Limits.HostSpanBuffer, theirs.Limits.HostSpanBuffer, true, "hostSpanBuffer", &notes),
 	}
 
-	var bFiles, bFuncs, bStates map[string]int
+	var bFiles, bFuncs, bStates, bSharedStates, bHostSpans map[string]int
 	var bBytes map[string]float64
 	var bCustom map[string]CustomRatchetCap
 	if base != nil {
 		bFiles, bFuncs, bStates = base.Files, base.Funcs, base.WebStates
+		bSharedStates, bHostSpans = base.SharedStates, base.HostSpans
 		bBytes, bCustom = base.FileBytesKB, base.Custom
 	}
 
@@ -75,13 +81,15 @@ func MergeRatchets(base, ours, theirs *Ratchet) (Ratchet, []string) {
 	}
 
 	merged := Ratchet{
-		Version:     ver,
-		Limits:      lim,
-		Files:       files,
-		FileBytesKB: mergeNumericMap(bBytes, ours.FileBytesKB, theirs.FileBytesKB, true, "fileBytesKB", &notes),
-		Funcs:       funcs,
-		WebStates:   mergeNumericMap(bStates, ours.WebStates, theirs.WebStates, true, "webStates", &notes),
-		Custom:      mergeCustomMap(bCustom, ours.Custom, theirs.Custom, &notes),
+		Version:      ver,
+		Limits:       lim,
+		Files:        files,
+		FileBytesKB:  mergeNumericMap(bBytes, ours.FileBytesKB, theirs.FileBytesKB, true, "fileBytesKB", &notes),
+		Funcs:        funcs,
+		WebStates:    mergeNumericMap(bStates, ours.WebStates, theirs.WebStates, true, "webStates", &notes),
+		SharedStates: mergeNumericMap(bSharedStates, ours.SharedStates, theirs.SharedStates, true, "sharedStates", &notes),
+		HostSpans:    mergeNumericMap(bHostSpans, ours.HostSpans, theirs.HostSpans, true, "hostSpans", &notes),
+		Custom:       mergeCustomMap(bCustom, ours.Custom, theirs.Custom, &notes),
 	}
 	sort.Strings(notes)
 	return merged, notes

@@ -22,6 +22,9 @@ export interface CommitMetrics {
   testSkips: number;
   dupLines: number;
   dupRate: number;
+  sharedStateSpread?: number;
+  maxStateFileSpread?: number;
+  maxHostFileSpread?: number;
   bootKB: number;
   wsKB: number;
   cogTokK: number;

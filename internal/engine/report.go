@@ -131,6 +131,9 @@ func formatCheckText(rep CheckReport) string {
 	fmt.Fprintf(&b, "[catscoop:%s] %s (%.1fms) · 文件 %d (%d LOC) · AST红线 %d · 净耦合 %d · 环节点 %d · 重复率 %.1f%% · 债务 %d",
 		rep.Stage, status, rep.Scan.ElapsedMs, m.BizFiles, m.BizLOC,
 		m.HardFindings, m.NetCouplingEdges, m.CycleNodes, m.DupRate, m.DebtMarkers)
+	if m.SharedStateSpread > 0 {
+		fmt.Fprintf(&b, " · 状态共享税 %d", m.SharedStateSpread)
+	}
 	if len(rep.Custom) > 0 {
 		fmt.Fprintf(&b, " · 自定义指标 %d", len(rep.Custom))
 	}

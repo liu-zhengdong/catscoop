@@ -2,7 +2,9 @@ package tsreact
 
 import (
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -142,25 +144,34 @@ type vueLeakCand struct {
 	sig    string
 }
 
+type tsImportedBinding struct {
+	spec string
+	orig string
+}
+
 type tsAnalyzer struct {
-	ir            *lang.FileIR
-	l             *gts.Language
-	src           []byte
-	relPath       string
-	langTag       string
-	isTest        bool
-	isVueFile     bool
-	hasVueCleanup bool
-	allowed       map[int]bool
-	hookAliases   map[string]string
-	vueHookKinds  map[string]string
-	importIndex   map[string]int
-	vueLeakCands  []vueLeakCand
-	starExports   int
-	anyTypeCount  int
-	containers   lang.ContainerTracker
-	remStores    int
-	asyncEntries int
+	ir               *lang.FileIR
+	l                *gts.Language
+	src              []byte
+	relPath          string
+	langTag          string
+	isTest           bool
+	isVueFile        bool
+	hasVueCleanup    bool
+	allowed          map[int]bool
+	hookAliases      map[string]string
+	vueHookKinds     map[string]string
+	importIndex      map[string]int
+	vueLeakCands     []vueLeakCand
+	starExports      int
+	anyTypeCount     int
+	containers       lang.ContainerTracker
+	remStores        int
+	asyncEntries     int
+	exportedMutDecls map[string]bool
+	exportedStatic   map[string]bool
+	importedBindings map[string]tsImportedBinding
+	mutatedIdents    map[string]bool
 }
 
 func (a *tsAnalyzer) addImport(spec string, runtime bool, n *gts.Node) {
@@ -210,14 +221,15 @@ func (a *tsAnalyzer) collectImportStmt(n *gts.Node) {
 			isTypeOnly = true
 		}
 		if ct == "import_clause" {
-			hasRuntime = a.inspectImportClause(c) || hasRuntime
+			hasRuntime = a.inspectImportClause(c, spec, isTypeOnly) || hasRuntime
 		}
 	}
 	a.addImport(spec, !isTypeOnly && (hasRuntime || n.NamedChildCount() == 1), n)
 }
 
-func (a *tsAnalyzer) inspectImportClause(clause *gts.Node) bool {
+func (a *tsAnalyzer) inspectImportClause(clause *gts.Node, spec string, isTypeOnly bool) bool {
 	hasRuntime := false
+	localSpec := !isTypeOnly && !a.isTest && isLocalImportSpec(spec)
 	for j := 0; j < clause.ChildCount(); j++ {
 		cc := clause.Child(j)
 		switch cc.Type(a.l) {
@@ -238,6 +250,13 @@ func (a *tsAnalyzer) inspectImportClause(clause *gts.Node) bool {
 					if kind, ok := a.vueHookKinds[name]; ok {
 						a.vueHookKinds[alias] = kind
 					}
+				}
+				if localSpec && name != "" {
+					local := alias
+					if local == "" {
+						local = name
+					}
+					a.importedBindings[local] = tsImportedBinding{spec: spec, orig: name}
 				}
 			}
 		}
@@ -381,7 +400,42 @@ func (a *tsAnalyzer) walkNode(n *gts.Node) {
 	}
 	if t == "new_expression" && !a.isTest && isTSModuleOrClassScope(n, a.l) {
 		if isContainer, staticCand := classifyTSContainerAlloc(n, a.l, a.src); isContainer {
-			a.containers.Record(tsContainerBindingName(n, a.l, a.src), staticCand)
+			name := tsContainerBindingName(n, a.l, a.src)
+			a.containers.Record(name, staticCand)
+			if name != "" && isExportedDeclNode(n, a.l) {
+				if staticCand {
+					a.exportedStatic[name] = true
+				} else {
+					a.exportedMutDecls[name] = true
+				}
+			}
+		}
+	}
+	if !a.isTest && (t == "lexical_declaration" || t == "variable_declaration") && isExportedDeclNode(n, a.l) {
+		first := strings.TrimSpace(n.Text(a.src))
+		if strings.HasPrefix(first, "let ") || strings.HasPrefix(first, "var ") {
+			for i := 0; i < n.NamedChildCount(); i++ {
+				c := n.NamedChild(i)
+				if c.Type(a.l) == "variable_declarator" {
+					if name := lang.FieldText(c, a.l, "name", a.src); name != "" {
+						a.exportedMutDecls[name] = true
+					}
+				}
+			}
+		}
+	}
+	if !a.isTest && (t == "assignment_expression" || t == "augmented_assignment_expression") {
+		if left := n.ChildByFieldName("left", a.l); left != nil {
+			if id := rootIdentText(left, a.l, a.src); id != "" {
+				a.mutatedIdents[id] = true
+			}
+		}
+	}
+	if !a.isTest && t == "update_expression" {
+		if arg := n.ChildByFieldName("argument", a.l); arg != nil {
+			if id := rootIdentText(arg, a.l, a.src); id != "" {
+				a.mutatedIdents[id] = true
+			}
 		}
 	}
 	if t == "call_expression" {
@@ -429,7 +483,10 @@ func (a *tsAnalyzer) inspectCall(n *gts.Node) {
 		a.asyncEntries++
 	}
 	if !a.isTest && fn.Type(a.l) == "member_expression" {
-		a.containers.MarkMutated(lang.MutatedReceiverIdent(fn, a.l, "member_expression", "property", tsMutatorMethods, a.src))
+		if rec := lang.MutatedReceiverIdent(fn, a.l, "member_expression", "property", tsMutatorMethods, a.src); rec != "" {
+			a.containers.MarkMutated(rec)
+			a.mutatedIdents[rec] = true
+		}
 		a.collectRoute(n, fn)
 	}
 	ln := int(n.StartPoint().Row) + 1
@@ -489,6 +546,7 @@ func (a *tsAnalyzer) recordVueHook(short string, n *gts.Node, ln int) {
 func (a *tsAnalyzer) emitSummaryFindings() {
 	lang.RecordStateSurface(a.ir, a.containers.Count(), a.remStores, a.asyncEntries)
 	lang.EmitDualStateFinding(a.ir, a.langTag, "ts/dual-state-fallback", a.relPath, a.allowed)
+	a.attachStateScope()
 	if !a.hasVueCleanup {
 		for _, c := range a.vueLeakCands {
 			a.ir.Findings = append(a.ir.Findings, lang.Finding{
@@ -569,7 +627,11 @@ func analyzeSource(relPath string, fullSrc []byte, parseSrc []byte, langTag stri
 			"ref": "vue-state", "shallowRef": "vue-state", "reactive": "vue-state", "shallowReactive": "vue-state",
 			"computed": "vue-state", "watch": "vue-effect", "watchEffect": "vue-effect", "onMounted": "vue-mounted",
 		},
-		importIndex: map[string]int{},
+		importIndex:      map[string]int{},
+		exportedMutDecls: map[string]bool{},
+		exportedStatic:   map[string]bool{},
+		importedBindings: map[string]tsImportedBinding{},
+		mutatedIdents:    map[string]bool{},
 	}
 	a.walkImports(root)
 	a.walkNode(root)
@@ -578,4 +640,28 @@ func analyzeSource(relPath string, fullSrc []byte, parseSrc []byte, langTag stri
 		a.emitSummaryFindings()
 	}
 	return ir
+}
+
+func (a *tsAnalyzer) attachStateScope() {
+	for name := range a.exportedStatic {
+		if a.mutatedIdents[name] {
+			a.exportedMutDecls[name] = true
+		}
+	}
+	var decls []lang.StateFieldDecl
+	for _, n := range slices.Sorted(maps.Keys(a.exportedMutDecls)) {
+		decls = append(decls, lang.StateFieldDecl{Name: n, Kind: "mut"})
+	}
+	seen := map[string]bool{}
+	for local, b := range a.importedBindings {
+		target := b.spec + "::" + b.orig
+		seen[target] = seen[target] || a.mutatedIdents[local]
+	}
+	var refs []lang.StateRef
+	for _, k := range slices.Sorted(maps.Keys(seen)) {
+		refs = append(refs, lang.StateRef{Target: k, Write: seen[k]})
+	}
+	if len(decls) > 0 || len(refs) > 0 {
+		a.ir.StateScope = &lang.StateScope{Decls: decls, Refs: refs}
+	}
 }

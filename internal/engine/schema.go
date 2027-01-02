@@ -31,15 +31,15 @@ type ProbeKindInfo struct {
 
 // RepoSchema is the machine-readable metric infrastructure catalog exported by `catscoop schema`.
 type RepoSchema struct {
-	Version        int                 `json:"version"`
-	RootDir        string              `json:"rootDir"`
-	Langs          []string            `json:"langs"`
-	Modules        []string            `json:"modules"`
-	BuiltinMetrics []BuiltinMetricInfo `json:"builtinMetrics"`
-	IRFields       []IRFieldInfo       `json:"irFields"`
-	IRAggs         []string            `json:"irAggs"`
-	IRGroupBy      []string            `json:"irGroupBy"`
-	FormulaFuncs   []string            `json:"formulaFuncs"`
+	Version         int                 `json:"version"`
+	RootDir         string              `json:"rootDir"`
+	Langs           []string            `json:"langs"`
+	Modules         []string            `json:"modules"`
+	BuiltinMetrics  []BuiltinMetricInfo `json:"builtinMetrics"`
+	IRFields        []IRFieldInfo       `json:"irFields"`
+	IRAggs          []string            `json:"irAggs"`
+	IRGroupBy       []string            `json:"irGroupBy"`
+	FormulaFuncs    []string            `json:"formulaFuncs"`
 	ProbeKinds      []ProbeKindInfo     `json:"probeKinds"`
 	ViewBlocks      []string            `json:"viewBlocks"`
 	GuideCategories []GuideCategoryInfo `json:"guideCategories"`
@@ -64,6 +64,9 @@ var builtinMetricCatalog = []BuiltinMetricInfo{
 	{Key: "bigFiles", Name: "巨石文件数", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "longFuncs", Name: "超长函数数 (≥200行)", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "couplingEdges", Name: "净跨模块耦合边", Direction: "lower", AvailableIn: []string{"check", "history"}},
+	{Key: "sharedStateSpread", Name: "同包状态共享税", Direction: "lower", AvailableIn: []string{"check", "history"}},
+	{Key: "maxStateFileSpread", Name: "最大状态扩散文件数", Direction: "lower", AvailableIn: []string{"check", "history"}},
+	{Key: "maxHostFileSpread", Name: "最大宿主跨文件数", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "cycleNodes", Name: "模块循环依赖节点", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "cycleRate", Name: "模块成环率 (%)", Direction: "lower", AvailableIn: []string{"check", "history"}},
 	{Key: "layerViolations", Name: "基础层反向依赖数", Direction: "lower", AvailableIn: []string{"check"}},

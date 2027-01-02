@@ -63,6 +63,7 @@ type WorkspaceScan struct {
 	RootDir       string
 	Files         map[string]*lang.FileIR
 	Metrics       graph.SnapshotMetrics
+	StateSpread   graph.StateSpreadSummary
 	OuterTopology graph.OuterTopology
 	InnerTopology map[string]graph.InnerTopology
 	Hotspots      []HotspotItem
@@ -208,7 +209,8 @@ func buildWorkspaceScan(absRoot string, spec *RepoSpec, hasSpec bool, paths []st
 	}
 
 	metrics, outer, inners := graph.BuildSnapshot(fileMap, dup, true, spec.Topology)
-	hotspots, monoliths, findings := buildHeadArtifacts(fileMap)
+	stateSpread := graph.AnalyzeStateSpread(fileMap)
+	hotspots, monoliths, findings := buildHeadArtifacts(fileMap, stateSpread)
 
 	return &WorkspaceScan{
 		RootDir:       absRoot,
@@ -216,6 +218,7 @@ func buildWorkspaceScan(absRoot string, spec *RepoSpec, hasSpec bool, paths []st
 		HasSpec:       hasSpec,
 		Files:         fileMap,
 		Metrics:       metrics,
+		StateSpread:   stateSpread,
 		OuterTopology: outer,
 		InnerTopology: inners,
 		Hotspots:      hotspots,
@@ -253,7 +256,7 @@ func detectLangList(langLOC map[string]int) []string {
 	return out
 }
 
-func buildHeadArtifacts(files map[string]*lang.FileIR) ([]HotspotItem, []MonolithItem, []lang.Finding) {
+func buildHeadArtifacts(files map[string]*lang.FileIR, stateSpread graph.StateSpreadSummary) ([]HotspotItem, []MonolithItem, []lang.Finding) {
 	var hotspots []HotspotItem
 	var monoliths []MonolithItem
 	var findings []lang.Finding
@@ -309,7 +312,7 @@ func buildHeadArtifacts(files map[string]*lang.FileIR) ([]HotspotItem, []Monolit
 			}
 		}
 	}
-	hotspots = append(hotspots, collectStateSprawlHotspots(files)...)
+	hotspots = append(hotspots, collectStateSpreadHotspots(stateSpread, collectStateSprawlHotspots(files))...)
 
 	sort.Slice(hotspots, func(i, j int) bool {
 		if hotspots[i].Score != hotspots[j].Score {
@@ -549,7 +552,8 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 		_ = st.SetRepoScanStatus(repoID, "error", err.Error())
 		return nil, err
 	}
-	hotspots, monoliths, findings := buildHeadArtifacts(rep.curFiles)
+	stateSpread := graph.AnalyzeStateSpread(rep.curFiles)
+	hotspots, monoliths, findings := buildHeadArtifacts(rep.curFiles, stateSpread)
 	if len(rep.headIRFindings) > 0 {
 		findings = append(findings, rep.headIRFindings...)
 		sortFindingsInPlace(findings)
@@ -570,6 +574,7 @@ func ScanRepoHistory(st *store.Store, repoPath string, opts ScanOptions) (*ScanS
 			RootDir:       absPath,
 			Files:         rep.curFiles,
 			Metrics:       rep.rawHeadMetrics,
+			StateSpread:   stateSpread,
 			Spec:          spec,
 			OuterTopology: rep.headOuter,
 			InnerTopology: rep.headInners,

@@ -321,10 +321,15 @@ func runHotspots(args []string) error {
 	}
 
 	fmt.Printf("CatScoop 病灶雷达 · %s (%.1fms)\n", scan.RootDir, scan.ElapsedMs)
-	fmt.Printf("  语言 %v | 业务 %d 文件 (%d LOC) | 表面积 %d (路由 %d · 表 %d) | 净耦合 %d (环 %d) | AST 红线 %d / 警告 %d | 重复 %.1f%%\n",
+	fmt.Printf("  语言 %v | 业务 %d 文件 (%d LOC) | 表面积 %d (路由 %d · 表 %d) | 净耦合 %d (环 %d) | AST 红线 %d / 警告 %d | 重复 %.1f%%",
 		scan.DetectedLangs, scan.Metrics.BizFiles, scan.Metrics.BizLOC, scan.Metrics.Surface,
 		scan.Metrics.Routes, scan.Metrics.Tables, scan.Metrics.NetCouplingEdges, scan.Metrics.CycleNodes,
 		scan.Metrics.HardFindings, scan.Metrics.WarnFindings, scan.Metrics.DupRate)
+	if scan.Metrics.SharedStateSpread > 0 {
+		fmt.Printf(" | 状态共享税 %d (单态峰 %d · 宿主峰 %d)",
+			scan.Metrics.SharedStateSpread, scan.Metrics.MaxStateFileSpread, scan.Metrics.MaxHostFileSpread)
+	}
+	fmt.Println()
 
 	if len(scan.Findings) > 0 {
 		fmt.Printf("\nAST 专项发现 (前 %d / 共 %d):\n", min(*top, len(scan.Findings)), len(scan.Findings))

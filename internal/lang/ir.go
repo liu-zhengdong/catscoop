@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 15
+const AnalyzerVersion = 16
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family and C/C++/CUDA/AscendC dialects into "cpp" so cross-file imports
@@ -83,33 +83,64 @@ type StateSurface struct {
 	AsyncEntries  int `json:"ae,omitempty"`
 }
 
+// StateFieldDecl records a struct field or package/module-level variable skeleton
+// declared in a single file so graph-level aggregation can measure cross-file
+// mutable state sharing without breaking per-blob caching.
+type StateFieldDecl struct {
+	Owner string `json:"o,omitempty"` // struct type name ("" for package/module-level var)
+	Name  string `json:"n"`           // field or variable name
+	Kind  string `json:"k"`           // "lock" | "mut" | "dep" | "sub:<TypeName>"
+}
+
+// StateRef records a file's access to a struct field (e.g. "Engine.mu" or
+// "Server.remoteState.groups") or an imported/package-level state symbol.
+type StateRef struct {
+	Target string `json:"t"`
+	Write  bool   `json:"w,omitempty"`
+}
+
+// HostSpan records how many methods this file attaches to a receiver type.
+type HostSpan struct {
+	Type    string `json:"t"`
+	Methods int    `json:"m"`
+}
+
+// StateScope holds per-file state declarations, accesses, and host method spans
+// for package/module-level shared mutable state and host spread aggregation.
+type StateScope struct {
+	Decls []StateFieldDecl `json:"d,omitempty"`
+	Refs  []StateRef       `json:"r,omitempty"`
+	Hosts []HostSpan       `json:"h,omitempty"`
+}
+
 // FileIR is the single canonical structural representation produced by every
 // language analyzer. Downstream graph, history, ratchet, and server packages
 // operate exclusively on FileIR without knowing language AST details.
 type FileIR struct {
-	Path        string          `json:"p"`
-	Lang        string          `json:"l"`
-	Module      string          `json:"m"`
-	Package     string          `json:"pkg,omitempty"`
-	IsTest      bool            `json:"t,omitempty"`
-	LOC         int             `json:"loc"`
-	Bytes       int             `json:"bytes"`
-	Branches    int             `json:"br"`
-	Imports     []ImportRef     `json:"imp,omitempty"`
-	Functions   []FuncInfo      `json:"fn,omitempty"`
-	TopSymbols  []string        `json:"tsym,omitempty"`
-	RefSymbols  []string        `json:"rsym,omitempty"`
-	Routes      []string        `json:"rt,omitempty"`
-	Tables      []string        `json:"tbl,omitempty"`
-	ClassFields []ClassInfo     `json:"cls,omitempty"`
+	Path         string          `json:"p"`
+	Lang         string          `json:"l"`
+	Module       string          `json:"m"`
+	Package      string          `json:"pkg,omitempty"`
+	IsTest       bool            `json:"t,omitempty"`
+	LOC          int             `json:"loc"`
+	Bytes        int             `json:"bytes"`
+	Branches     int             `json:"br"`
+	Imports      []ImportRef     `json:"imp,omitempty"`
+	Functions    []FuncInfo      `json:"fn,omitempty"`
+	TopSymbols   []string        `json:"tsym,omitempty"`
+	RefSymbols   []string        `json:"rsym,omitempty"`
+	Routes       []string        `json:"rt,omitempty"`
+	Tables       []string        `json:"tbl,omitempty"`
+	ClassFields  []ClassInfo     `json:"cls,omitempty"`
 	HookStates   int             `json:"hs,omitempty"`
 	HookRefs     int             `json:"hr,omitempty"`
 	HookEffects  int             `json:"he,omitempty"`
 	StateSurface *StateSurface   `json:"ss,omitempty"`
-	TestCases   int             `json:"tc,omitempty"`
-	DebtMarkers int             `json:"debt,omitempty"`
-	TestSkips   int             `json:"skip,omitempty"`
-	Findings    []Finding       `json:"f,omitempty"`
-	Dup         *DupFingerprint `json:"dup,omitempty"`
-	ParseError  string          `json:"err,omitempty"`
+	StateScope   *StateScope     `json:"scope,omitempty"`
+	TestCases    int             `json:"tc,omitempty"`
+	DebtMarkers  int             `json:"debt,omitempty"`
+	TestSkips    int             `json:"skip,omitempty"`
+	Findings     []Finding       `json:"f,omitempty"`
+	Dup          *DupFingerprint `json:"dup,omitempty"`
+	ParseError   string          `json:"err,omitempty"`
 }

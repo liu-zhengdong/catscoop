@@ -41,15 +41,15 @@ type JudgeOptions struct {
 }
 
 type JudgeReport struct {
-	Verdict       JudgeVerdict `json:"verdict"`
-	BaseRef       string       `json:"baseRef"`
-	BaseSHA       string       `json:"baseSha"`
-	Stage         string       `json:"stage"`
-	ElapsedMs     float64      `json:"elapsedMs"`
-	Summary       string       `json:"summary"`
-	Regressions   []string     `json:"regressions,omitempty"`
-	Improvements  []string     `json:"improvements,omitempty"`
-	Ratchet       *GateResult  `json:"ratchet,omitempty"`
+	Verdict       JudgeVerdict   `json:"verdict"`
+	BaseRef       string         `json:"baseRef"`
+	BaseSHA       string         `json:"baseSha"`
+	Stage         string         `json:"stage"`
+	ElapsedMs     float64        `json:"elapsedMs"`
+	Summary       string         `json:"summary"`
+	Regressions   []string       `json:"regressions,omitempty"`
+	Improvements  []string       `json:"improvements,omitempty"`
+	Ratchet       *GateResult    `json:"ratchet,omitempty"`
 	Deltas        []JudgeDelta   `json:"deltas"`
 	ChangedFiles  []string       `json:"changedFiles,omitempty"`
 	NewHardIssues int            `json:"newHardIssues,omitempty"`
@@ -195,6 +195,9 @@ func EvaluateJudge(
 		{"testCases", "AST 测试用例数", "higher", !opts.AllowTestDrop, 1, 1, float64(bm.TestCases), float64(cm.TestCases)},
 		{"testSkips", "跳过测试数", "lower", true, 1, 1, float64(bm.TestSkips), float64(cm.TestSkips)},
 		{"couplingEdges", "净跨模块耦合边", "lower", true, 1, 1, float64(bm.NetCouplingEdges), float64(cm.NetCouplingEdges)},
+		{"sharedStateSpread", "同包状态共享税", "lower", false, 2, 1, float64(bm.SharedStateSpread), float64(cm.SharedStateSpread)},
+		{"maxStateFileSpread", "最大状态扩散文件数", "lower", false, 1, 1, float64(bm.MaxStateFileSpread), float64(cm.MaxStateFileSpread)},
+		{"maxHostFileSpread", "最大宿主跨文件数", "lower", false, 1, 1, float64(bm.MaxHostFileSpread), float64(cm.MaxHostFileSpread)},
 		{"dupLines", "跨文件重复行", "lower", true, 5, 1, float64(bm.DupLines), float64(cm.DupLines)},
 		{"warnFindings", "AST 警告发现", "lower", true, 1, 1, float64(bm.WarnFindings), float64(cm.WarnFindings)},
 		{"debtMarkers", "代码债务标记", "lower", true, 1, 1, float64(bm.DebtMarkers), float64(cm.DebtMarkers)},
