@@ -86,12 +86,13 @@ func (s *Store) Query() { _ = s.db.Stats() }
 	}
 
 	// Engine.mu must include runner.go via ptr:Engine redirect (tr.e.mu.Lock()).
+	// Excess sprawl tax: max(0, 3-3) + 2*max(0, 3-2) = 2.
 	mu, ok := byKey["internal/engine::Engine.mu"]
 	if !ok {
 		t.Fatalf("expected Engine.mu in shared states, got %+v", sum.SharedStates)
 	}
-	if mu.Files != 3 || mu.WriteFiles != 3 || mu.Spread != 4 {
-		t.Fatalf("Engine.mu = %+v, want files=3 writeFiles=3 spread=4", mu)
+	if mu.Files != 3 || mu.WriteFiles != 3 || mu.Spread != 2 {
+		t.Fatalf("Engine.mu = %+v, want files=3 writeFiles=3 spread=2", mu)
 	}
 
 	// Engine.slots must include runner.go via local alias (e := tr.e; delete(e.slots, ...)).
@@ -167,7 +168,11 @@ func TestAnalyzeStateSpread_TSExportedMutableVsStaticLookup(t *testing.T) {
 		"web/src/lib/cache.ts": `
 export const topicCache = new Map<string, string>();
 export const staticKinds = new Set(["pdf", "png"]);
+export const derivedKeys = new Set(["a", "b"].map((x) => x.toUpperCase()));
 export let activeTopicId = "";
+export function setActiveTopic(id: string) {
+  activeTopicId = id;
+}
 `,
 		"web/src/components/Chat.tsx": `
 import { topicCache, staticKinds, activeTopicId } from "../lib/cache";
@@ -199,14 +204,17 @@ export function clearSidebar() {
 	if !ok {
 		t.Fatalf("expected exported mutable Map topicCache in shared states, got %+v", sum.SharedStates)
 	}
-	if tc.Files != 3 || tc.WriteFiles != 2 {
-		t.Fatalf("topicCache = %+v, want files=3 writeFiles=2", tc)
+	if tc.Files != 3 || tc.WriteFiles != 2 || tc.Spread != 0 {
+		t.Fatalf("topicCache = %+v, want files=3 writeFiles=2 spread=0", tc)
 	}
-	if _, ok := byKey["web/src/lib/cache.ts::activeTopicId"]; !ok {
-		t.Fatalf("expected exported let activeTopicId in shared states, got %+v", sum.SharedStates)
+	if act, ok := byKey["web/src/lib/cache.ts::activeTopicId"]; !ok || act.Files != 2 || act.WriteFiles != 1 {
+		t.Fatalf("expected exported let activeTopicId with decl-file write, got %+v (ok=%v)", act, ok)
 	}
 	if _, bad := byKey["web/src/lib/cache.ts::staticKinds"]; bad {
 		t.Fatalf("unmutated static lookup Set staticKinds should not be reported")
+	}
+	if _, bad := byKey["web/src/lib/cache.ts::derivedKeys"]; bad {
+		t.Fatalf("unmutated derived readonly Set derivedKeys should not be reported")
 	}
 }
 
@@ -633,5 +641,110 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(512) void simtB(int n) {
 		if bad, exists := byHost[forbiddenHost]; exists {
 			t.Fatalf("forbidden C++ host %s must not be reported: %+v", forbiddenHost, bad)
 		}
+	}
+}
+
+func TestAnalyzeStateSpread_CalibratedZeroNoiseAndValueDTO(t *testing.T) {
+	t.Parallel()
+	files := analyzeGoMap(map[string]string{
+		// 1. Immutable config field (zero writes) and constructor-only dep on a stateful struct
+		// must be excluded, while cross-file runtime mutations beyond healthy local window count.
+		"internal/svc/mgr.go": `package svc
+import "sync"
+type DB struct{}
+type Manager struct {
+	mu      sync.Mutex
+	dir     string
+	db      *DB
+	counter int
+}
+func NewManager(dir string, db *DB) *Manager {
+	m := &Manager{dir: dir}
+	m.db = db
+	return m
+}
+func (m *Manager) Dir() string { return m.dir }
+func (m *Manager) Ping() { _ = m.db }
+`,
+		"internal/svc/a.go": `package svc
+func (m *Manager) StepA() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.counter++
+	_ = m.db
+	return m.dir
+}
+`,
+		"internal/svc/b.go": `package svc
+func (m *Manager) StepB() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.counter++
+	_ = m.db
+	return m.dir
+}
+`,
+		"internal/svc/c.go": `package svc
+func (m *Manager) StepC() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.counter++
+	_ = m.db
+	return m.dir
+}
+`,
+		// 2. Pure value-receiver DTO normalized by value across files must have ZERO noise.
+		"internal/dto/types.go": `package dto
+type ServerCfg struct {
+	URL  string
+	Args []string
+}
+func (c ServerCfg) IsRemote() bool { return c.URL != "" }
+`,
+		"internal/dto/norm.go": `package dto
+func (c ServerCfg) Clean() ServerCfg {
+	c.URL = "https://example.com"
+	c.Args = nil
+	return c
+}
+`,
+		"internal/dto/format.go": `package dto
+func Normalize(c ServerCfg) ServerCfg {
+	c.URL = "https://fmt.example.com"
+	c.Args = []string{"--ok"}
+	return c
+}
+`,
+	})
+
+	sum := graph.AnalyzeStateSpread(files)
+	byKey := map[string]graph.SharedStateItem{}
+	for _, st := range sum.SharedStates {
+		byKey[st.Key] = st
+	}
+
+	for _, cleanKey := range []string{
+		"internal/svc::Manager.dir",
+		"internal/svc::Manager.db",
+		"internal/dto::ServerCfg.URL",
+		"internal/dto::ServerCfg.Args",
+	} {
+		if bad, exists := byKey[cleanKey]; exists {
+			t.Fatalf("immutable/constructor-only/value-DTO %s must be excluded: %+v", cleanKey, bad)
+		}
+	}
+
+	// Manager.counter is written in a.go, b.go, c.go => files=3, wf=3, spread=max(0,3-3)+2*max(0,3-2)=2.
+	cnt, ok := byKey["internal/svc::Manager.counter"]
+	if !ok || cnt.Files != 3 || cnt.WriteFiles != 3 || cnt.Spread != 2 {
+		t.Fatalf("Manager.counter = %+v (ok=%v), want files=3 writeFiles=3 spread=2", cnt, ok)
+	}
+	// Manager.mu spans a.go, b.go, c.go (3 files, 3 writes) => spread = 2.
+	mu, ok := byKey["internal/svc::Manager.mu"]
+	if !ok || mu.Files != 3 || mu.WriteFiles != 3 || mu.Spread != 2 {
+		t.Fatalf("Manager.mu = %+v (ok=%v), want files=3 writeFiles=3 spread=2", mu, ok)
+	}
+	if sum.TotalSpread != 4 {
+		t.Fatalf("TotalSpread = %d, want 4", sum.TotalSpread)
 	}
 }

@@ -46,6 +46,7 @@ func collectGoStateScope(file *ast.File, ir *lang.FileIR) {
 	var decls []lang.StateFieldDecl
 	refs := map[string]bool{}
 	hostMethods := map[string]int{}
+	hostPtrMethods := map[string]int{}
 
 	for _, decl := range file.Decls {
 		if gd, ok := decl.(*ast.GenDecl); ok {
@@ -57,8 +58,13 @@ func collectGoStateScope(file *ast.File, ir *lang.FileIR) {
 			continue
 		}
 		if fn.Recv != nil && len(fn.Recv.List) > 0 {
-			if rt := extractLocalTypeName(fn.Recv.List[0].Type); rt != "" {
+			recvType := fn.Recv.List[0].Type
+			if rt := extractLocalTypeName(recvType); rt != "" {
 				hostMethods[rt]++
+				_, isPtr := recvType.(*ast.StarExpr)
+				if isPtr {
+					hostPtrMethods[rt]++
+				}
 			}
 		}
 		if fn.Body != nil {
@@ -74,7 +80,7 @@ func collectGoStateScope(file *ast.File, ir *lang.FileIR) {
 		scope.Refs = append(scope.Refs, lang.StateRef{Target: k, Write: refs[k]})
 	}
 	for _, t := range slices.Sorted(maps.Keys(hostMethods)) {
-		scope.Hosts = append(scope.Hosts, lang.HostSpan{Type: t, Methods: hostMethods[t]})
+		scope.Hosts = append(scope.Hosts, lang.HostSpan{Type: t, Methods: hostMethods[t], PtrMethods: hostPtrMethods[t]})
 	}
 	ir.StateScope = scope
 }
@@ -239,6 +245,7 @@ func selectorChain(expr ast.Expr) (string, []string) {
 
 func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 	prefixes := map[string]string{}
+	ptrVars := map[string]bool{}
 	locals := map[string]bool{}
 	bindFieldList := func(fl *ast.FieldList, typed bool) {
 		if fl == nil {
@@ -246,6 +253,7 @@ func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 		}
 		for _, f := range fl.List {
 			tName := ""
+			_, isPtr := f.Type.(*ast.StarExpr)
 			if typed {
 				tName = extractLocalTypeName(f.Type)
 			}
@@ -253,6 +261,7 @@ func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 				locals[n.Name] = true
 				if tName != "" && n.Name != "_" {
 					prefixes[n.Name] = tName
+					ptrVars[n.Name] = isPtr
 				}
 			}
 		}
@@ -261,7 +270,7 @@ func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 	bindFieldList(fn.Type.Params, true)
 	bindFieldList(fn.Type.Results, false)
 
-	written, callFuns := collectFuncWritesAndCalls(fn.Body, locals, prefixes)
+	written, indirectWrite, callFuns := collectFuncWritesAndCalls(fn.Body, locals, prefixes, ptrVars)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
 			if !locals[id.Name] && written[id] {
@@ -275,12 +284,12 @@ func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 		}
 		root, chain := selectorChain(v)
 		if pref, ok := prefixes[root]; ok {
-			write := written[v]
+			isMutCall := callFuns[v] && goMutatingMethods[chain[len(chain)-1]]
 			if callFuns[v] {
-				write = write || goMutatingMethods[chain[len(chain)-1]]
 				chain = chain[:len(chain)-1]
 			}
 			if len(chain) > 0 {
+				write := isMutCall || indirectWrite[v] || ((ptrVars[root] || len(chain) > 1) && written[v])
 				target := pref + "." + strings.Join(chain, ".")
 				refs[target] = refs[target] || write
 			}
@@ -293,13 +302,14 @@ func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 	})
 }
 
-func collectFuncWritesAndCalls(body *ast.BlockStmt, locals map[string]bool, prefixes map[string]string) (map[ast.Node]bool, map[ast.Node]bool) {
+func collectFuncWritesAndCalls(body *ast.BlockStmt, locals map[string]bool, prefixes map[string]string, ptrVars map[string]bool) (map[ast.Node]bool, map[ast.Node]bool, map[ast.Node]bool) {
 	written := map[ast.Node]bool{}
+	indirectWrite := map[ast.Node]bool{}
 	callFuns := map[ast.Node]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.AssignStmt:
-			collectAssignTargets(s, locals, prefixes, written)
+			collectAssignTargets(s, locals, prefixes, ptrVars, written, indirectWrite)
 		case *ast.RangeStmt:
 			if s.Tok == token.DEFINE {
 				markIdentLocal(s.Key, locals)
@@ -310,27 +320,27 @@ func collectFuncWritesAndCalls(body *ast.BlockStmt, locals map[string]bool, pref
 				locals[id.Name] = true
 			}
 		case *ast.IncDecStmt:
-			markWriteTarget(s.X, written)
+			markWriteTarget(s.X, written, indirectWrite, false)
 		case *ast.SendStmt:
-			markWriteTarget(s.Chan, written)
+			markWriteTarget(s.Chan, written, indirectWrite, true)
 		case *ast.CallExpr:
 			callFuns[s.Fun] = true
 			if id, ok := s.Fun.(*ast.Ident); ok && id.Name == "delete" && len(s.Args) >= 1 {
-				markWriteTarget(s.Args[0], written)
+				markWriteTarget(s.Args[0], written, indirectWrite, true)
 			}
 			if sel, ok := s.Fun.(*ast.SelectorExpr); ok && goMutatingMethods[sel.Sel.Name] {
-				markWriteTarget(sel.X, written)
+				markWriteTarget(sel.X, written, indirectWrite, true)
 			}
 		}
 		return true
 	})
-	return written, callFuns
+	return written, indirectWrite, callFuns
 }
 
-func collectAssignTargets(s *ast.AssignStmt, locals map[string]bool, prefixes map[string]string, written map[ast.Node]bool) {
+func collectAssignTargets(s *ast.AssignStmt, locals map[string]bool, prefixes map[string]string, ptrVars map[string]bool, written, indirectWrite map[ast.Node]bool) {
 	for i, lhs := range s.Lhs {
 		if s.Tok != token.DEFINE {
-			markWriteTarget(lhs, written)
+			markWriteTarget(lhs, written, indirectWrite, false)
 			continue
 		}
 		id, ok := lhs.(*ast.Ident)
@@ -338,10 +348,13 @@ func collectAssignTargets(s *ast.AssignStmt, locals map[string]bool, prefixes ma
 			continue
 		}
 		locals[id.Name] = true
-		if i < len(s.Rhs) {
-			if root, chain := selectorChain(s.Rhs[i]); len(chain) > 0 && prefixes[root] != "" {
-				prefixes[id.Name] = prefixes[root] + "." + strings.Join(chain, ".")
-			}
+		if i >= len(s.Rhs) {
+			continue
+		}
+		rhs := s.Rhs[i]
+		if root, chain := selectorChain(rhs); len(chain) > 0 && prefixes[root] != "" {
+			prefixes[id.Name] = prefixes[root] + "." + strings.Join(chain, ".")
+			ptrVars[id.Name] = true
 		}
 	}
 }
@@ -352,10 +365,10 @@ func markIdentLocal(expr ast.Expr, locals map[string]bool) {
 	}
 }
 
-func markWriteTarget(expr ast.Expr, written map[ast.Node]bool) {
+func markWriteTarget(expr ast.Expr, written, indirectWrite map[ast.Node]bool, indirect bool) {
 	for expr != nil {
 		if idx, ok := expr.(*ast.IndexExpr); ok {
-			expr = idx.X
+			expr, indirect = idx.X, true
 			continue
 		}
 		if par, ok := expr.(*ast.ParenExpr); ok {
@@ -363,10 +376,11 @@ func markWriteTarget(expr ast.Expr, written map[ast.Node]bool) {
 			continue
 		}
 		if star, ok := expr.(*ast.StarExpr); ok {
-			expr = star.X
+			expr, indirect = star.X, true
 			continue
 		}
 		written[expr] = true
+		indirectWrite[expr] = indirectWrite[expr] || indirect
 		return
 	}
 }

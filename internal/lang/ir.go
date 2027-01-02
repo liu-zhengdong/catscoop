@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 17
+const AnalyzerVersion = 18
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family and C/C++/CUDA/AscendC dialects into "cpp" so cross-file imports
@@ -100,9 +100,12 @@ type StateRef struct {
 }
 
 // HostSpan records how many methods this file attaches to a receiver type.
+// PtrMethods counts methods whose receiver can mutate the host in place
+// (pointer receivers in Go, non-static methods in C++).
 type HostSpan struct {
-	Type    string `json:"t"`
-	Methods int    `json:"m"`
+	Type       string `json:"t"`
+	Methods    int    `json:"m"`
+	PtrMethods int    `json:"pm,omitempty"`
 }
 
 // StateScope holds per-file state declarations, accesses, and host method spans

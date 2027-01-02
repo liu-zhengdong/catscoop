@@ -311,7 +311,7 @@ export const COMPLEXITY_FACTORS: MetricDef[] = [
     key: "sharedStateSpread",
     name: "同包状态共享税",
     short: "状态共享税",
-    desc: "同包可变状态/锁跨文件触碰与写入的扩散总税（单文件内聚为 0，不受包行数稀释）",
+    desc: "超出健康局部窗口（>3 文件或 >2 处写）的同包可变状态/锁超额扩散税（只读配置与纯 DTO 免税）",
     color: "#c05621",
     higherIsWorse: true,
     fmt: fmtInt,

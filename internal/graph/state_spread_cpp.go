@@ -70,11 +70,14 @@ func analyzeCppStateSpread(cppFiles []*lang.FileIR, impIdx *importIndex) ([]Shar
 			if acc == nil {
 				acc = &hostAcc{
 					pkg: pkgDirOf(tk.declFile), module: idx.moduleOf(tk.declFile), lang: "cpp", typ: tk.name,
-					declFile: tk.declFile, files: map[string]bool{},
+					declFile: tk.declFile, files: map[string]bool{}, ptrFiles: map[string]bool{},
 				}
 				hostMap[hKey] = acc
 			}
 			acc.files[ir.Path] = true
+			if h.PtrMethods > 0 {
+				acc.ptrFiles[ir.Path] = true
+			}
 			acc.methods += h.Methods
 		}
 		for _, ref := range ir.StateScope.Refs {

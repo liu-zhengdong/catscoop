@@ -22,7 +22,7 @@ type SharedStateItem struct {
 	DeclFile   string `json:"declFile"`
 	Files      int    `json:"files"`      // distinct non-test files touching this state
 	WriteFiles int    `json:"writeFiles"` // distinct non-test files mutating/locking it
-	Spread     int    `json:"spread"`     // (Files-1) + max(0, WriteFiles-1)
+	Spread     int    `json:"spread"`     // max(0, Files-3) + 2*max(0, WriteFiles-2)
 }
 
 // HostSpanItem describes a single receiver type whose methods span multiple non-test files.
@@ -76,6 +76,7 @@ type hostAcc struct {
 	typ      string
 	declFile string
 	files    map[string]bool
+	ptrFiles map[string]bool
 	methods  int
 }
 
@@ -129,7 +130,7 @@ func analyzeStateSpread(files map[string]*lang.FileIR, impIdx *importIndex) Stat
 	hosts = append(hosts, cppHosts...)
 
 	slices.SortFunc(states, func(a, b SharedStateItem) int {
-		return cmp.Or(cmp.Compare(b.Spread, a.Spread), cmp.Compare(b.Files, a.Files), cmp.Compare(a.Key, b.Key))
+		return cmp.Or(cmp.Compare(b.Spread, a.Spread), cmp.Compare(b.Files, a.Files), cmp.Compare(b.WriteFiles, a.WriteFiles), cmp.Compare(a.Key, b.Key))
 	})
 	slices.SortFunc(hosts, func(a, b HostSpanItem) int {
 		return cmp.Or(cmp.Compare(b.Files, a.Files), cmp.Compare(b.Methods, a.Methods), cmp.Compare(a.Key, b.Key))
@@ -273,10 +274,13 @@ func analyzeGoPackageSpread(pkgDir string, pkgFiles []*lang.FileIR) ([]SharedSta
 				if df == "" {
 					df = ir.Path
 				}
-				acc = &hostAcc{pkg: pkgDir, module: modName, lang: "go", typ: h.Type, declFile: df, files: map[string]bool{}}
+				acc = &hostAcc{pkg: pkgDir, module: modName, lang: "go", typ: h.Type, declFile: df, files: map[string]bool{}, ptrFiles: map[string]bool{}}
 				hostMap[h.Type] = acc
 			}
 			acc.files[ir.Path] = true
+			if h.PtrMethods > 0 {
+				acc.ptrFiles[ir.Path] = true
+			}
 			acc.methods += h.Methods
 		}
 		for _, ref := range ir.StateScope.Refs {
@@ -307,7 +311,7 @@ func finalizeStructSpread(stateMap map[string]*stateAcc, hostMap map[string]*hos
 			if host == nil {
 				host = hostMap[acc.declFile+"::"+acc.owner]
 			}
-			if host == nil || len(host.files) < 2 || nWriters < 2 {
+			if host == nil || len(host.ptrFiles) < 2 || nWriters < 2 {
 				continue
 			}
 		}
@@ -318,7 +322,7 @@ func finalizeStructSpread(stateMap map[string]*stateAcc, hostMap map[string]*hos
 		states = append(states, SharedStateItem{
 			Key: stateKey(acc), Pkg: acc.pkg, Module: acc.module, Lang: acc.lang,
 			Symbol: acc.symbol, Kind: kind, DeclFile: acc.declFile,
-			Files: nFiles, WriteFiles: nWriters, Spread: (nFiles - 1) + max(0, nWriters-1),
+			Files: nFiles, WriteFiles: nWriters, Spread: calcStateSpread(nFiles, nWriters),
 		})
 	}
 
@@ -335,16 +339,25 @@ func finalizeStructSpread(stateMap map[string]*stateAcc, hostMap map[string]*hos
 	return states, hosts
 }
 
-var directStateKinds = map[string]string{"lock": "lock", "mut": "mut", "sync": "mut"}
+// calcStateSpread measures excess cognitive sprawl beyond healthy local cohesion
+// (<=3 touching files and <=2 writing files incur zero sprawl tax).
+func calcStateSpread(files, writeFiles int) int {
+	return max(0, files-3) + 2*max(0, writeFiles-2)
+}
+
+var alwaysStateKinds = map[string]string{"lock": "lock", "sync": "mut"}
 
 func normalizeStateKind(kind string, writers int) string {
-	if norm := directStateKinds[kind]; norm != "" {
+	if norm := alwaysStateKinds[kind]; norm != "" {
 		return norm
 	}
-	if writers > 0 {
-		return "dep-mut"
+	if writers == 0 {
+		return ""
 	}
-	return ""
+	if kind == "mut" {
+		return "mut"
+	}
+	return "dep-mut"
 }
 
 func analyzeImportStateSpread(langTag string, modFiles []*lang.FileIR, resolve func(from, spec string) string) []SharedStateItem {
@@ -419,7 +432,7 @@ func analyzeImportStateSpread(langTag string, modFiles []*lang.FileIR, resolve f
 		out = append(out, SharedStateItem{
 			Key: acc.declFile + "::" + name, Pkg: acc.pkg, Module: acc.module, Lang: acc.lang,
 			Symbol: acc.symbol, Kind: kind, DeclFile: acc.declFile,
-			Files: nFiles, WriteFiles: nWriters, Spread: (nFiles - 1) + max(0, nWriters-1),
+			Files: nFiles, WriteFiles: nWriters, Spread: calcStateSpread(nFiles, nWriters),
 		})
 	}
 	return out

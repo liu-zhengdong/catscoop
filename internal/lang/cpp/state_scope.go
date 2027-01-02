@@ -130,7 +130,7 @@ func collectCppStateScope(root *gts.Node, l *gts.Language, src []byte, relPath s
 		scope.Refs = append(scope.Refs, lang.StateRef{Target: k, Write: c.refs[k]})
 	}
 	for _, t := range slices.Sorted(maps.Keys(c.hostMethods)) {
-		scope.Hosts = append(scope.Hosts, lang.HostSpan{Type: t, Methods: c.hostMethods[t]})
+		scope.Hosts = append(scope.Hosts, lang.HostSpan{Type: t, Methods: c.hostMethods[t], PtrMethods: c.hostMethods[t]})
 	}
 	ir.StateScope = scope
 }

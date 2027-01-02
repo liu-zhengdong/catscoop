@@ -173,7 +173,7 @@ func collectStateSpreadHotspots(spread graph.StateSpreadSummary, existing []Hots
 
 	out := append([]HotspotItem(nil), existing...)
 	for _, b := range buckets {
-		hasState := b.topState != nil && (b.topState.Files >= 5 || b.pkgSpread >= 25)
+		hasState := b.topState != nil && (b.topState.Files >= 5 || b.pkgSpread >= 15)
 		hasHost := b.topHost != nil && b.topHost.Files >= 10
 		if !hasState && !hasHost {
 			continue

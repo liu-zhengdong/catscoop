@@ -653,6 +653,11 @@ func (a *tsAnalyzer) attachStateScope() {
 		decls = append(decls, lang.StateFieldDecl{Name: n, Kind: "mut"})
 	}
 	seen := map[string]bool{}
+	for name := range a.exportedMutDecls {
+		if a.mutatedIdents[name] {
+			seen[name] = true
+		}
+	}
 	for local, b := range a.importedBindings {
 		target := b.spec + "::" + b.orig
 		seen[target] = seen[target] || a.mutatedIdents[local]
