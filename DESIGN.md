@@ -7,7 +7,7 @@ CatScoop 是面向 **人机共建与 RSI（递归自进化）** 的工程度量 
 传统静态分析工具（SonarQube 等）把规则与页面写死，换一个业务场景就改不动；通用 BI（Grafana 等）过于沉重且与 Git / 代码结构脱节；而让 Agent 临时写一次性脚本和静态页面，换会话即遗忘、无历史曲线也无物理门禁。
 
 CatScoop 将边界切在最薄的四个正交原语上：
-1. **多语言 AST 底座**：内置 Go / TypeScript·React / Java 零编译结构分析、拓扑图、循环依赖、AST 红线、基准与 CI 时序。
+1. **多语言 AST 底座**：内置 Go / TypeScript·React·Vue·ArkTS / Java / Python / Rust / Swift / C·C++·CUDA·AscendC 零编译结构分析、拓扑图、循环依赖、AST 红线、基准与 CI 时序（含 GPU/NPU 设备热核识别与可选 `newKernelFuncMaxLoc` 独立棘轮）。
 2. **自定义指标与探针（`.catscoop.json`）**：形成「派生与时序窗口公式（`prev/base/delta/avg`）→ 零脚本纯内存 IR 查询与架构边界守卫（`ir_query` / `dep_guard`，全历史自动回放）→ 跨平台产物探针与外部命令探针（支持 `input:"ir"` stdin 喂入 `FileIR+Topology`、`repeat` 多次采样中位数、实体级 `items` 输出与 `metric push` 打点）」三档完整指标基建，与内置指标同路径进入曲线与病灶表。
 3. **单向物理棘轮（`.catscoop.ratchet.json`）**：内置结构指标、自定义标量指标与自定义实体级指标（`items` 存量豁免 + `itemLimit` 新实体红线 + `bufferPct` 相对噪声容差）共享同一单向门禁与三方无冲突单调合并驱动，充当 Agent 递归自进化（RSI）的客观尺子。
 4. **声明式看板、自定义场景引导与自检协议**：通过 `.catscoop.json` / `.catscoop/views/*.json` 组合内置渲染积木零编译动态长出专属监控仓；通过 `.catscoop.json` 的 `guides`（或 `.catscoop/guides/*.json` 与 `hintFile` 外链 Markdown）自定义各场景给 Agent 的提示词——支持覆写/禁用内置 6 类引导、按规则（`match`）/路径（`paths`）/指标条件（`when`）触发，以及用 `on: ["prompt"]` 或 `id: "targets-prompt"` 定制 `targets --prompt` 的约束段落与整段模板；通过 `catscoop schema --json`、`catscoop probe verify` 与 `catscoop skill` 完成菜单自发现、配置自检与协议交付。
@@ -113,8 +113,12 @@ cmd/catscoop/            # 单二进制入口：check | ratchet | hotspots | pro
 internal/
 ├── lang/                # 语言注册表 + 统一 FileIR（所有语言输出同构摘要）
 │   ├── golang/          # go/parser + go/ast 原生分析与性能红线
-│   ├── tsreact/         # gotreesitter(ts/tsx) + React Hook/Effect/import type 分析
-│   └── java/            # gotreesitter(java) + Spring/JPA 分层、循环DAO、事务、宽实体
+│   ├── tsreact/         # gotreesitter(ts/tsx) + React/Vue/ArkTS 分析
+│   ├── java/            # gotreesitter(java) + Spring/JPA 分层、循环DAO、事务、宽实体
+│   ├── python/          # gotreesitter(python) + 路由、可变默认参数与异常红线
+│   ├── rust/            # gotreesitter(rust) + crate 拓扑、#[cfg(test)] 与 todo! 红线
+│   ├── swift/           # gotreesitter(swift) + 模块拓扑、force-try 与空 catch 红线
+│   └── cpp/             # 纯 Go 零依赖 C/C++/CUDA/AscendC 词法结构扫描器（#include 拓扑、宏/限定符与设备热核识别）
 ├── graph/               # 语言无关图与度量：模块拓扑、Tarjan 环、分层越权、归一化查重、复杂度指数
 ├── store/               # SQLite WAL：repos / blob_ir / commits / repo_snapshots / bench_runs / ci_runs / custom_metrics
 ├── engine/              # Git 增量回放、并发解析、单向棘轮、.catscoop.json 规约、安全公式求值、跨平台探针、CI 报告/推送、Agent 协议

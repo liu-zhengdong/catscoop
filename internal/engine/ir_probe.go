@@ -340,10 +340,13 @@ func matchLangFilter(filter, got string) bool {
 	if filter == "" || filter == "all" {
 		return true
 	}
-	if got == "tsx" {
-		got = "ts"
+	if strings.EqualFold(filter, got) {
+		return true
 	}
-	return strings.EqualFold(filter, got)
+	if strings.EqualFold(filter, "ts") || strings.EqualFold(filter, "cpp") {
+		return strings.EqualFold(filter, lang.CanonicalLang(got))
+	}
+	return false
 }
 
 func matchModuleFilter(prefix, mod string) bool {

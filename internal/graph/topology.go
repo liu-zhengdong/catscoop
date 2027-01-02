@@ -117,6 +117,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 
 	impIdx := buildImportIndex(files)
 	modLang := map[string]string{}
+	modLangLOC := map[string]map[string]int{}
 	modFiles := map[string][]*lang.FileIR{}
 	modLOC := map[string]int{}
 
@@ -151,7 +152,7 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		}
 		m.Branches += ir.Branches
 		for _, fn := range ir.Functions {
-			if fn.LOC >= 200 {
+			if !fn.Kernel && fn.LOC >= 200 {
 				m.LongFuncs++
 			}
 		}
@@ -161,11 +162,21 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 		for _, t := range ir.Tables {
 			tableSet[ir.Module+"::"+t] = true
 		}
-		if prev := modLang[ir.Module]; prev == "" || cl < prev {
-			modLang[ir.Module] = cl
+		if modLangLOC[ir.Module] == nil {
+			modLangLOC[ir.Module] = map[string]int{}
 		}
+		modLangLOC[ir.Module][cl] += ir.LOC
 		modFiles[ir.Module] = append(modFiles[ir.Module], ir)
 		modLOC[ir.Module] += ir.LOC
+	}
+	for mod, langMap := range modLangLOC {
+		bestLang, bestLOC := "", -1
+		for cl, loc := range langMap {
+			if loc > bestLOC || (loc == bestLOC && (bestLang == "" || cl < bestLang)) {
+				bestLang, bestLOC = cl, loc
+			}
+		}
+		modLang[mod] = bestLang
 	}
 	m.TotalLOC = m.BizLOC + m.TestLOC
 	if m.TotalLOC > 0 {
@@ -210,8 +221,9 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 			if e.ToMod == ir.Module {
 				continue
 			}
-			outerEdgeSet[edgeKey{ir.Module, e.ToMod, e.Lang}] = true
-			if e.Lang == "ts" && isFoundationMod(ir.Module, "ts") && !isHealthyEdge(ir.Module, e.ToMod, "ts") {
+			edgeLang := canonicalLang(e.Lang)
+			outerEdgeSet[edgeKey{ir.Module, e.ToMod, edgeLang}] = true
+			if edgeLang == "ts" && isFoundationMod(ir.Module, "ts") && !isHealthyEdge(ir.Module, e.ToMod, "ts") {
 				layerViolations = append(layerViolations, LayerViolation{SrcMod: ir.Module, DstMod: e.ToMod, FromFile: ir.Path, ToFile: e.ToFile})
 			}
 		}
@@ -410,78 +422,86 @@ func buildInnerTopology(mod, l string, flist []*lang.FileIR, impIdx *importIndex
 
 	var edges []InnerFileEdge
 	var rtPairs, allPairs [][2]string
+	type ek struct{ s, d int }
+	seen := map[ek]int{}
 
-	if l == "ts" || l == "python" {
-		resolve := func(from, spec string) string {
-			if l == "python" {
-				return resolvePythonImport(from, spec, impIdx.pyFiles)
+	addEdge := func(si, di int, runtime bool, syms []string) {
+		k := ek{si, di}
+		if ei, exists := seen[k]; exists {
+			edges[ei].Runtime = edges[ei].Runtime || runtime
+			if len(edges[ei].Symbols) == 0 && len(syms) > 0 {
+				edges[ei].Symbols = syms
 			}
-			return resolveTSImport(from, spec, impIdx.tsFiles)
+			return
 		}
-		type ek struct{ s, d int }
-		seen := map[ek]int{}
-		for _, f := range sorted {
-			si := idxOf[f.Path]
+		seen[k] = len(edges)
+		edges = append(edges, InnerFileEdge{Src: si, Dst: di, Runtime: runtime, Symbols: syms})
+	}
+
+	// Build per-language symbol owners for symbol-reference languages (Go, Java, Swift, ...).
+	type symKey struct{ lang, sym string }
+	declOwner := map[symKey]string{}
+	for _, f := range sorted {
+		fl := canonicalLang(f.Lang)
+		if fl == "ts" || fl == "python" || fl == "cpp" {
+			continue
+		}
+		for _, sym := range f.TopSymbols {
+			declOwner[symKey{fl, sym}] = f.Path
+		}
+	}
+
+	// Resolve each file according to its own language so mixed-language directories
+	// (e.g. Go + C/H) preserve every language's intra-module edges and cycles.
+	for _, f := range sorted {
+		si := idxOf[f.Path]
+		fl := canonicalLang(f.Lang)
+		if fl == "ts" || fl == "python" || fl == "cpp" {
 			for _, imp := range f.Imports {
-				dst := resolve(f.Path, imp.Spec)
+				var dst string
+				switch fl {
+				case "python":
+					dst = resolvePythonImport(f.Path, imp.Spec, impIdx.pyFiles)
+				case "cpp":
+					dst = resolveCppImport(f.Path, imp.Spec, impIdx.cppFiles, impIdx.cppByBase)
+				default:
+					dst = resolveTSImport(f.Path, imp.Spec, impIdx.tsFiles)
+				}
 				if dst == "" || dst == f.Path {
 					continue
 				}
-				di, ok := idxOf[dst]
-				if !ok {
-					continue
+				if di, ok := idxOf[dst]; ok {
+					addEdge(si, di, imp.Runtime, nil)
 				}
-				k := ek{si, di}
-				if ei, exists := seen[k]; exists {
-					if imp.Runtime {
-						edges[ei].Runtime = true
-					}
-				} else {
-					seen[k] = len(edges)
-					edges = append(edges, InnerFileEdge{Src: si, Dst: di, Runtime: imp.Runtime})
-				}
+			}
+			continue
+		}
+		byDst := map[string][]string{}
+		for _, ref := range f.RefSymbols {
+			owner := declOwner[symKey{fl, ref}]
+			if owner != "" && owner != f.Path {
+				byDst[owner] = append(byDst[owner], ref)
 			}
 		}
-		for _, e := range edges {
-			pair := [2]string{nodes[e.Src].Path, nodes[e.Dst].Path}
-			allPairs = append(allPairs, pair)
-			if e.Runtime {
-				rtPairs = append(rtPairs, pair)
-			}
+		dstKeys := make([]string, 0, len(byDst))
+		for d := range byDst {
+			dstKeys = append(dstKeys, d)
 		}
-	} else {
-		// Go & Java intra-module symbol reference graph
-		declOwner := map[string]string{}
-		for _, f := range sorted {
-			for _, sym := range f.TopSymbols {
-				declOwner[sym] = f.Path
+		sort.Strings(dstKeys)
+		for _, d := range dstKeys {
+			syms := byDst[d]
+			sort.Strings(syms)
+			if len(syms) > 4 {
+				syms = syms[:4]
 			}
+			addEdge(si, idxOf[d], true, syms)
 		}
-		for _, f := range sorted {
-			si := idxOf[f.Path]
-			byDst := map[string][]string{}
-			for _, ref := range f.RefSymbols {
-				owner := declOwner[ref]
-				if owner != "" && owner != f.Path {
-					byDst[owner] = append(byDst[owner], ref)
-				}
-			}
-			dstKeys := make([]string, 0, len(byDst))
-			for d := range byDst {
-				dstKeys = append(dstKeys, d)
-			}
-			sort.Strings(dstKeys)
-			for _, d := range dstKeys {
-				syms := byDst[d]
-				sort.Strings(syms)
-				if len(syms) > 4 {
-					syms = syms[:4]
-				}
-				edges = append(edges, InnerFileEdge{Src: si, Dst: idxOf[d], Runtime: true, Symbols: syms})
-				pair := [2]string{f.Path, d}
-				allPairs = append(allPairs, pair)
-				rtPairs = append(rtPairs, pair)
-			}
+	}
+	for _, e := range edges {
+		pair := [2]string{nodes[e.Src].Path, nodes[e.Dst].Path}
+		allPairs = append(allPairs, pair)
+		if e.Runtime {
+			rtPairs = append(rtPairs, pair)
 		}
 	}
 

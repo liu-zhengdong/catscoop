@@ -44,6 +44,7 @@
   --lang-python: #2d7a47;
   --lang-rust: #b5451b;
   --lang-swift: #d04a2b;
+  --lang-cpp: #4c5ea8;
 
   --card-shadow: 0 2px 8px rgba(18, 16, 13, 0.05), 0 0 0 1px rgba(25, 23, 20, 0.055);
   --kpi-shadow: 0 8px 20px rgba(18, 16, 13, 0.08), 0 1px 3px rgba(18, 16, 13, 0.05), 0 0 0 1px rgba(25, 23, 20, 0.055);
@@ -96,6 +97,7 @@
   --lang-python: #5ec27f;
   --lang-rust: #e87e52;
   --lang-swift: #f27b5c;
+  --lang-cpp: #7f95ea;
 
   --card-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.065);
   --kpi-shadow: 0 10px 24px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);

@@ -81,6 +81,14 @@ export function langDisplay(l: string): string {
       return "Rust";
     case "swift":
       return "Swift";
+    case "cpp":
+      return "C/C++";
+    case "c":
+      return "C";
+    case "cuda":
+      return "CUDA";
+    case "ascendc":
+      return "AscendC";
     default:
       return l.toUpperCase();
   }
@@ -105,6 +113,11 @@ export function langColor(l: string): string {
       return "var(--lang-rust)";
     case "swift":
       return "var(--lang-swift)";
+    case "cpp":
+    case "c":
+    case "cuda":
+    case "ascendc":
+      return "var(--lang-cpp)";
     default:
       return "var(--ink-2)";
   }

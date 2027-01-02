@@ -417,7 +417,7 @@ func normalizeProbe(p *ProbeSpec) error {
 	}{
 		{"kind", &p.Kind, []string{"cmd", "glob_size", "file_count", "web_entry_gzip", "ir_query", "dep_guard"}},
 		{"input", &p.Input, []string{"", "ir"}},
-		{"lang", &p.Lang, []string{"", "all", "ts", "tsx", "java", "go"}},
+		{"lang", &p.Lang, []string{"", "all", "ts", "tsx", "java", "go", "python", "rust", "swift", "cpp", "c", "cuda", "ascendc"}},
 		{"scope", &p.Scope, []string{"biz", "all", "test"}},
 		{"agg", &p.Agg, irAggs},
 		{"groupBy", &p.GroupBy, []string{"", "file", "module"}},

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -246,5 +247,156 @@ func TestGitMergeWithRatchetDriverZeroConflict(t *testing.T) {
 	}
 	if got.Limits.MaxDupLines != 660 || got.Limits.MaxCouplingEdges != 12 || len(got.Files) != 0 {
 		t.Fatalf("unexpected git merge result: %+v", got)
+	}
+}
+
+func TestKernelFunctionRatchetExemptionAndOptionalCap(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// 250-line __simd_vf__ device kernel + 250-line plain host C++ function.
+	makeBody := func(n int) string {
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			sb.WriteString("    acc += i;\n")
+		}
+		return sb.String()
+	}
+	src := "__simd_vf__ inline void HotKernel(__ubuf__ float* x, int n) {\n    int acc = 0;\n" +
+		makeBody(245) + "}\n\n" +
+		"void HostHelper(int n) {\n    int acc = 0;\n" +
+		makeBody(245) + "}\n"
+	if err := os.WriteFile(filepath.Join(dir, "op.asc"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scan, err := ScanWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// LongFuncs counts only non-kernel HostHelper, not HotKernel.
+	if scan.Metrics.LongFuncs != 1 {
+		t.Fatalf("LongFuncs = %d, want 1 (kernel must not be counted)", scan.Metrics.LongFuncs)
+	}
+	// Even under a strict business threshold (newFuncMaxLoc=80), default newKernelFuncMaxLoc=0 exempts HotKernel.
+	strictRatchet := &Ratchet{
+		Version: 1,
+		Limits:  RatchetLimits{NewFileMaxLOC: 800, FileBuffer: 50, NewFuncMaxLOC: 80, FuncBuffer: 10},
+		Files:   map[string]int{},
+		Funcs:   map[string]int{},
+	}
+	res := EvaluateRatchet(scan, strictRatchet)
+	longFuncViolations := 0
+	for _, v := range res.Violations {
+		if v.Rule == "new-long-func" {
+			longFuncViolations++
+			if strings.Contains(v.Message, "HotKernel") {
+				t.Errorf("device kernel must be exempt when newKernelFuncMaxLoc==0: %+v", v)
+			}
+		}
+	}
+	if longFuncViolations != 1 {
+		t.Errorf("expected exactly 1 new-long-func (HostHelper only), got %d (%+v)", longFuncViolations, res.Violations)
+	}
+
+	// Opt-in kernel cap: 300 allows 250-line HotKernel; 200 catches it.
+	strictRatchet.Limits.NewKernelFuncMaxLOC = 300
+	res300 := EvaluateRatchet(scan, strictRatchet)
+	for _, v := range res300.Violations {
+		if strings.Contains(v.Message, "HotKernel") {
+			t.Errorf("250-line kernel must pass newKernelFuncMaxLoc=300: %+v", v)
+		}
+	}
+	strictRatchet.Limits.NewKernelFuncMaxLOC = 200
+	res200 := EvaluateRatchet(scan, strictRatchet)
+	caughtKernel := false
+	for _, v := range res200.Violations {
+		if v.Rule == "new-long-func" && strings.Contains(v.Message, "HotKernel") {
+			caughtKernel = true
+		}
+	}
+	if !caughtKernel {
+		t.Errorf("expected HotKernel to be caught when newKernelFuncMaxLoc=200, got %+v", res200.Violations)
+	}
+
+	// 3-way merge of newKernelFuncMaxLoc: 0 (exempt) vs 600 (enabled) must keep 600 (stricter), not 0!
+	merged, _ := MergeRatchets(nil,
+		&Ratchet{Version: 1, Limits: RatchetLimits{NewKernelFuncMaxLOC: 0}},
+		&Ratchet{Version: 1, Limits: RatchetLimits{NewKernelFuncMaxLOC: 600}},
+	)
+	if merged.Limits.NewKernelFuncMaxLOC != 600 {
+		t.Errorf("MergeRatchets(0 vs 600) = %d, want 600", merged.Limits.NewKernelFuncMaxLOC)
+	}
+
+	// Verify dep_guard preserves source dialect (c/cuda/ascendc) alongside family filter (cpp).
+	specJSON := `{
+  "version": 1,
+  "probes": [
+    {
+      "id": "no-sdk-in-a5kit",
+      "kind": "dep_guard",
+      "metric": "a5kitSdkLeak",
+      "lang": "cpp",
+      "from": ["common/a5kit/**"],
+      "forbid": ["kernel_operator.h", "<torch/**>"]
+    },
+    {
+      "id": "deny-ascendc-private",
+      "kind": "dep_guard",
+      "metric": "denyAscendc",
+      "lang": "ascendc",
+      "forbid": ["private.h"]
+    },
+    {
+      "id": "deny-cuda-private",
+      "kind": "dep_guard",
+      "metric": "denyCuda",
+      "lang": "cuda",
+      "forbid": ["private.h"]
+    },
+    {
+      "id": "deny-c-private",
+      "kind": "dep_guard",
+      "metric": "denyC",
+      "lang": "c",
+      "forbid": ["private.h"]
+    },
+    {
+      "id": "asc-files",
+      "kind": "ir_query",
+      "metric": "ascFiles",
+      "lang": "ascendc",
+      "field": "files",
+      "agg": "sum"
+    }
+  ]
+}`
+	if err := os.MkdirAll(filepath.Join(dir, "common", "a5kit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for rel, content := range map[string]string{
+		"common/a5kit/bad.h": "#include \"kernel_operator.h\"\n#include <torch/extension.h>\n",
+		"private.h":          "#pragma once\n",
+		"d.c":                "#include \"private.h\"\n",
+		"d.cu":               "#include \"private.h\"\n",
+		"d.asc":              "#include \"private.h\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, DefaultSpecFile), []byte(specJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scan2, err := ScanWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyWorkspaceSpec(scan2, true, "local"); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]float64{"a5kitSdkLeak": 2, "denyAscendc": 1, "denyCuda": 1, "denyC": 1, "ascFiles": 2} {
+		if scan2.CustomMetrics[k] != want {
+			t.Errorf("%s = %v, want %v", k, scan2.CustomMetrics[k], want)
+		}
 	}
 }

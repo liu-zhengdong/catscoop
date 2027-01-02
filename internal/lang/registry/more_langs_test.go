@@ -228,3 +228,105 @@ final class DemoTests: XCTestCase {
 		t.Errorf("expected .ets import resolution to %s, got %+v", etsB.Path, edges)
 	}
 }
+
+func TestCppCudaAscendCTopologyAndDup(t *testing.T) {
+	t.Parallel()
+	for ext, want := range map[string]string{
+		"a.c": "c", "a.cc": "cpp", "a.cpp": "cpp", "a.cxx": "cpp",
+		"a.h": "cpp", "a.hh": "cpp", "a.hpp": "cpp", "a.hxx": "cpp",
+		"a.cu": "cuda", "a.cuh": "cuda", "a.asc": "ascendc",
+	} {
+		got := registry.DetectLanguage("src/" + ext)
+		if got != want || lang.CanonicalLang(got) != "cpp" {
+			t.Errorf("DetectLanguage(%s) = %q (canonical=%q), want %q/cpp", ext, got, lang.CanonicalLang(got), want)
+		}
+	}
+	if !registry.IsTestFile("src/align_test.cpp") || !registry.IsTestFile("src/kernel_test.cu") || registry.IsTestFile("src/dwconv2d.asc") {
+		t.Errorf("unexpected C/C++ IsTestFile classification")
+	}
+
+	// Shared foundation header + two kernels with copy-pasted body + intra-module include cycle + system header trap.
+	sharedH := []byte(`#pragma once
+#include <cstdint>
+namespace a5kit {
+__aicore__ inline uint32_t Align32(uint32_t x) { return (x + 31u) & ~31u; }
+}
+`)
+	// A local file named `vector` must NOT be falsely linked from `#include <vector>`.
+	fakeSysH := []byte(`#pragma once
+struct LocalVector {};
+`)
+	dupBody := `
+template <typename T>
+__simd_vf__ inline void CopyPastedReduce(__ubuf__ T* dst, __ubuf__ const T* src, int count) {
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+    float acc2 = 0.0f;
+    float acc3 = 0.0f;
+    for (int idx = 0; idx < count; idx += 4) {
+        acc0 += static_cast<float>(src[idx + 0]) * 1.25f + 0.5f;
+        acc1 += static_cast<float>(src[idx + 1]) * 1.25f + 0.5f;
+        acc2 += static_cast<float>(src[idx + 2]) * 1.25f + 0.5f;
+        acc3 += static_cast<float>(src[idx + 3]) * 1.25f + 0.5f;
+        dst[idx + 0] = static_cast<T>(acc0 + acc1);
+        dst[idx + 1] = static_cast<T>(acc1 + acc2);
+        dst[idx + 2] = static_cast<T>(acc2 + acc3);
+        dst[idx + 3] = static_cast<T>(acc3 + acc0);
+    }
+    dst[0] = static_cast<T>(acc0 + acc1 + acc2 + acc3);
+}
+`
+	k1 := []byte("#include <vector>\n#include \"a5kit/align.h\"\n#include \"k2.h\"\n" + dupBody)
+	k2 := []byte("#include \"k1.asc\"\n" + dupBody)
+
+	irShared, _ := registry.Analyze("common/a5kit/align.h", sharedH)
+	irFakeSys, _ := registry.Analyze("ops/dw2d/vector.h", fakeSysH)
+	irK1, _ := registry.Analyze("ops/dw2d/k1.asc", k1)
+	irK2, _ := registry.Analyze("ops/dw2d/k2.h", k2)
+
+	dup := graph.NewDuplicationTracker()
+	files := map[string]*lang.FileIR{
+		irShared.Path:  &irShared,
+		irFakeSys.Path: &irFakeSys,
+		irK1.Path:      &irK1,
+		irK2.Path:      &irK2,
+	}
+	for _, ir := range files {
+		if ir.Dup != nil {
+			dup.UpdateFile(ir.Path, ir.Lang, ir.Dup)
+		}
+	}
+	m, outer, inners := graph.BuildSnapshot(files, dup, true)
+	if m.DupLines < lang.DupWindowSize {
+		t.Errorf("expected cross-file dupLines >= %d between k1.asc and k2.h, got %d", lang.DupWindowSize, m.DupLines)
+	}
+	// Outer edge ops/dw2d -> common/a5kit is healthy (foundation module), so NetCouplingEdges == 0 and TotalEdges == 1.
+	if outer.TotalEdges != 1 || outer.NetEdges != 0 {
+		t.Errorf("expected 1 healthy outer edge ops/dw2d -> common/a5kit, got total=%d net=%d (%+v)", outer.TotalEdges, outer.NetEdges, outer.Edges)
+	}
+	// Intra-module include cycle k1.asc <-> k2.h must be detected in InnerTopology.
+	dwInner := inners["ops/dw2d"]
+	if len(dwInner.AllCycles) != 1 || len(dwInner.AllCycles[0]) != 2 {
+		t.Errorf("expected intra-module include cycle k1.asc<->k2.h, got %+v", dwInner)
+	}
+	// `#include <vector>` must never resolve to local files.
+	for _, e := range graph.CollectFileImportEdges(files) {
+		if e.RawImport == "<vector>" && (e.ToFile != "" || e.ToMod != "") {
+			t.Errorf("system include <vector> must not resolve locally: %+v", e)
+		}
+	}
+
+	// Mixed-language directory (Go + native.h) must preserve Go symbol edges and cycles.
+	goA, _ := registry.Analyze("pkg/native/a.go", []byte("package native\nfunc Alpha() { Beta() }\n"))
+	goB, _ := registry.Analyze("pkg/native/b.go", []byte("package native\nfunc Beta() { Alpha() }\n"))
+	cHdr, _ := registry.Analyze("pkg/native/native.h", []byte("void c_helper(void);\n"))
+	_, _, mixedInners := graph.BuildSnapshot(map[string]*lang.FileIR{
+		goA.Path:  &goA,
+		goB.Path:  &goB,
+		cHdr.Path: &cHdr,
+	}, nil, true)
+	nativeInner := mixedInners["pkg/native"]
+	if len(nativeInner.Edges) != 2 || len(nativeInner.AllCycles) != 1 || len(nativeInner.AllCycles[0]) != 2 {
+		t.Errorf("mixed Go+H dir lost Go inner edges/cycles: %+v", nativeInner)
+	}
+}

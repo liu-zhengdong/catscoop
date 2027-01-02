@@ -1,7 +1,7 @@
 # CatScoop · 铲屎官
 
 > **面向人机共建与 RSI（递归自进化）的工程度量 CLI 与自托管动态工作台。**
-> 纯 Go 零 CGO 单二进制 · Go / TypeScript·React / Java · 自定义探针与派生公式 · 单向棘轮门禁 · 声明式专属看板
+> 纯 Go 零 CGO 单二进制 · Go / TypeScript·React·Vue·ArkTS / Java / Python / Rust / Swift / C·C++·CUDA·AscendC · 自定义探针与派生公式 · 单向棘轮门禁 · 声明式专属看板
 
 AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行语法报错，而是数周内悄悄堆积的**系统性腐化**：巨石文件、跨层耦合、循环依赖、短期反复返工，以及业务场景独有的退化隐患（包体膨胀、冷启变慢、事务嵌套、提示词税暴涨）。
 
@@ -25,7 +25,8 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
   - **一键交付 Agent 协议**：`catscoop skill --install` 将共建与 RSI 操作规约写入 `.agents/skills/catscoop/SKILL.md`，任何编码 Agent 读完即会按用户反馈加指标、拼看板、跑棘轮。
   - **可自定义场景引导提示词与客观裁决**：`catscoop check` / `targets` / `judge` 在命中腐化问题或自定义场景时即时附带去重引导（全绿且无自定义条件命中时零噪音）；在 `.catscoop.json` 的 `guides`（或 `.catscoop/guides/*.json` 与 `hintFile` 外链 Markdown）中可覆写/禁用内置 6 类引导，按 `match`（规则/指标通配符）、`paths`（高危目录 glob）、`when`（指标条件如 `branchDensity > 15.5`）触发，并用 `on: ["prompt"]` 或 `id: "targets-prompt"` 定制 `targets --prompt` 的项目铁律或整段模板；`catscoop targets --prompt --min-severity warn --exit-if-empty` 无事静默退出（退出码 1）、有事直出治理提示词；`catscoop judge --against <ref>` 纯内存对账给出 `PROMOTE (0)` / `REJECT (1)` / `NOOP (2)` 硬裁决。
 - **零编译依赖真 AST + 单向棘轮**：
-  - **Go**（`go/parser`）+ **TypeScript·React / Java**（纯 Go `gotreesitter`，零 CGO 交叉编译 macOS / Linux / Windows）；
+  - **Go**（`go/parser`）+ **TypeScript·React·Vue·ArkTS / Java / Python / Rust / Swift**（纯 Go `gotreesitter`）+ **C / C++ / CUDA / AscendC**（纯 Go 零依赖词法结构扫描器，覆盖 `.c/.cc/.cpp/.cxx/.h/.hh/.hpp/.hxx/.cu/.cuh/.asc`），零 CGO 交叉编译 macOS / Linux / Windows；
+  - **设备热核不误伤**：自动识别 `__global__` / `__aicore__` / `__device__` / `__simd_vf__` / `__simd_callee__` 及其宏别名修饰的 GPU/NPU 热核函数，默认豁免于业务侧 `newFuncMaxLoc`（避免强拆热循环导致寄存器溢出或流水线断裂），按需可在 `.catscoop.ratchet.json` 中配置 `limits.newKernelFuncMaxLoc` 单独锁线；
   - **单向棘轮**：锁定老仓库水位「只许变好、退步硬拦」，内置结构指标与自定义指标共享同一门禁；
   - **SQLite WAL Blob 缓存 + 按需分片 API**：未改动文件零重复解析，大仓首屏毫秒级响应。
 
@@ -52,8 +53,9 @@ AI 辅助开发与高频迭代下，代码库真正的杀手往往不是单行�
 | **Java·Spring** | `java/wide-class` | `warn` | 类/实体字段数 ≥30 |
 | **Java·Spring** | `java/empty-catch` | `warn` | 空 `catch` 块静默吞异常 |
 | **Java / Go** | `*/unguarded-claim` | `warn` | `Set.add()` 占位后异步提交缺少 `RuntimeException/Throwable` 清理，或手动 `Lock()` 存在未解锁早退 |
+| **C / C++ / CUDA / AscendC** | `cpp/wide-struct` | `warn` | `struct` / `class` 数据成员字段数 ≥30 |
 | **全语言** | `*/dual-state-fallback` | `warn` | 同文件同时维护远端状态（Redis/Lua/Etcd）与 ≥2 个本地可变并发容器（双写漂移与双持锁风险） |
-| **全语言** | `*/flag-explosion` | `warn` | 函数含 ≥3 个布尔开关参数（隐式状态机爆炸，覆盖 Go/Java/TS/Vue/Python/Rust/Swift） |
+| **全语言** | `*/flag-explosion` | `warn` | 函数含 ≥3 个布尔开关参数（隐式状态机爆炸，覆盖 Go/Java/TS/Vue/Python/Rust/Swift/C++ 非热核函数） |
 | **全语言（模块级）** | `state-sprawl` 热点 | `info` | 跨文件聚合模块运行时可变态、远端态与异步驱动入口（拆文件无法隐藏状态机密度） |
 
 > 所有探针均支持在源码对应行或上一行添加 `// catscoop:allow <原因>` 进行有理由的显式豁免。

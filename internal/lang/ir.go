@@ -2,14 +2,17 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 13
+const AnalyzerVersion = 14
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
-// module-graph family so cross-file imports (.ts <-> .vue <-> .js <-> .ets) unify cleanly.
+// module-graph family and C/C++/CUDA/AscendC dialects into "cpp" so cross-file imports
+// (.ts <-> .vue <-> .js <-> .ets, .cpp <-> .h <-> .cu <-> .asc) unify cleanly.
 func CanonicalLang(l string) string {
 	switch l {
 	case "ts", "tsx", "js", "jsx", "vue", "ets":
 		return "ts"
+	case "c", "cpp", "cuda", "ascendc":
+		return "cpp"
 	default:
 		return l
 	}
@@ -36,6 +39,7 @@ type FuncInfo struct {
 	EndLine     int    `json:"e"`
 	LOC         int    `json:"loc"`
 	Branches    int    `json:"b"`
+	Kernel      bool   `json:"k,omitempty"`
 }
 
 type ClassInfo struct {

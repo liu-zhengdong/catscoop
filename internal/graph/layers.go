@@ -141,6 +141,7 @@ var (
 		"python": {"/cli", "/api", "/server", "/app"},
 		"rust":   {"/src"},
 		"swift":  {"/app"},
+		"cpp":    {"/app", "/cmd", "/cli", "/bin", "/main"},
 	}
 	assemblyExacts = map[string]map[string]bool{
 		"go":     {"internal/server": true, "root": true},
@@ -148,6 +149,7 @@ var (
 		"python": {"root": true},
 		"rust":   {"src": true},
 		"swift":  {"app": true},
+		"cpp":    {"root": true},
 	}
 	foundationSuffixes = map[string][]string{
 		"go":     {"/store", "/runtime", "/procutil", "/sqliteutil", "/applog", "/i18n", "/util", "/common", "/pkg", "/lang", "/graph"},
@@ -155,6 +157,7 @@ var (
 		"python": {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core", "/foundation"},
 		"rust":   {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
 		"swift":  {"/common", "/shared", "/util", "/utils", "/types", "/models", "/config", "/core"},
+		"cpp":    {"/common", "/shared", "/util", "/utils", "/include", "/types", "/core"},
 	}
 	javaFoundationTokens = []string{".model", ".entity", ".domain", ".common", ".util", ".config", ".mapper", ".dao", ".repository", ".dto", ".vo"}
 )
@@ -186,6 +189,10 @@ func isFoundationMod(mod, l string) bool {
 			}
 		}
 		return false
+	}
+	if l == "cpp" && (strings.HasPrefix(low, "common/") || strings.HasPrefix(low, "include/") ||
+		strings.Contains(low, "/common/") || strings.Contains(low, "/include/")) {
+		return true
 	}
 	return hasAnySuffix(low, foundationSuffixes[l])
 }
@@ -348,6 +355,8 @@ type importIndex struct {
 	pyFiles   map[string]*lang.FileIR
 	rustMods  map[string]bool
 	swiftMods map[string]bool
+	cppFiles  map[string]*lang.FileIR
+	cppByBase map[string][]string
 }
 
 func buildImportIndex(files map[string]*lang.FileIR) *importIndex {
@@ -358,6 +367,8 @@ func buildImportIndex(files map[string]*lang.FileIR) *importIndex {
 		pyFiles:   map[string]*lang.FileIR{},
 		rustMods:  map[string]bool{},
 		swiftMods: map[string]bool{},
+		cppFiles:  map[string]*lang.FileIR{},
+		cppByBase: map[string][]string{},
 	}
 	for _, ir := range files {
 		if ir == nil {
@@ -384,7 +395,14 @@ func buildImportIndex(files map[string]*lang.FileIR) *importIndex {
 			if !ir.IsTest {
 				idx.swiftMods[ir.Module] = true
 			}
+		case "cpp":
+			idx.cppFiles[ir.Path] = ir
+			base := path.Base(ir.Path)
+			idx.cppByBase[base] = append(idx.cppByBase[base], ir.Path)
 		}
+	}
+	for base := range idx.cppByBase {
+		sort.Strings(idx.cppByBase[base])
 	}
 	return idx
 }
@@ -492,6 +510,78 @@ func resolveSwiftImportMod(spec string, knownSwiftMods map[string]bool) string {
 	return ""
 }
 
+func resolveCppImport(fromFile, spec string, cppFiles map[string]*lang.FileIR, cppByBase map[string][]string) string {
+	if spec == "" || strings.HasPrefix(spec, "<") {
+		return ""
+	}
+	cleanSpec := strings.TrimPrefix(path.Clean(strings.ReplaceAll(spec, "\\", "/")), "./")
+	if cleanSpec == "" || cleanSpec == "." {
+		return ""
+	}
+	// 1. Relative to the including file's directory.
+	if cand := path.Clean(path.Join(path.Dir(fromFile), cleanSpec)); cppFiles[cand] != nil {
+		return cand
+	}
+	// 2. Relative to repository root.
+	if cppFiles[cleanSpec] != nil {
+		return cleanSpec
+	}
+	// 3. Relative to ancestor directories (handles subproject include roots like `common/` or `csrc/`).
+	for dir := path.Dir(fromFile); dir != "." && dir != "/" && dir != ""; dir = path.Dir(dir) {
+		if cand := path.Clean(path.Join(dir, cleanSpec)); cppFiles[cand] != nil {
+			return cand
+		}
+	}
+	// 4. Unique repo-wide suffix match (e.g. `#include "a5kit/align.h"` -> `common/a5kit/align.h`).
+	cands := cppByBase[path.Base(cleanSpec)]
+	if len(cands) == 0 {
+		return ""
+	}
+	suffix := "/" + cleanSpec
+	var matches []string
+	for _, c := range cands {
+		if c == cleanSpec || strings.HasSuffix(c, suffix) {
+			matches = append(matches, c)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	// Disambiguate multi-segment include paths by unique deepest shared directory prefix with fromFile.
+	if len(matches) > 1 && strings.Contains(cleanSpec, "/") {
+		bestDepth := -1
+		best := ""
+		tied := false
+		for _, m := range matches {
+			d := sharedDirDepth(fromFile, m)
+			if d > bestDepth {
+				bestDepth = d
+				best = m
+				tied = false
+			} else if d == bestDepth {
+				tied = true
+			}
+		}
+		if bestDepth > 0 && !tied {
+			return best
+		}
+	}
+	return ""
+}
+
+func sharedDirDepth(a, b string) int {
+	pa := strings.Split(path.Dir(a), "/")
+	pb := strings.Split(path.Dir(b), "/")
+	n := min(len(pa), len(pb))
+	d := 0
+	for i := 0; i < n && pa[i] == pb[i]; i++ {
+		if pa[i] != "." && pa[i] != "" {
+			d++
+		}
+	}
+	return d
+}
+
 // CollectFileImportEdges resolves all supported language imports from already-parsed FileIRs.
 func CollectFileImportEdges(files map[string]*lang.FileIR) []FileImportEdge {
 	idx := buildImportIndex(files)
@@ -514,8 +604,8 @@ func CollectFileImportEdges(files map[string]*lang.FileIR) []FileImportEdge {
 }
 
 func resolveImport(ir *lang.FileIR, imp lang.ImportRef, idx *importIndex) FileImportEdge {
-	e := FileImportEdge{FromFile: ir.Path, FromMod: ir.Module, Lang: canonicalLang(ir.Lang), RawImport: imp.Spec, Line: imp.Line, IsTest: ir.IsTest}
-	switch e.Lang {
+	e := FileImportEdge{FromFile: ir.Path, FromMod: ir.Module, Lang: ir.Lang, RawImport: imp.Spec, Line: imp.Line, IsTest: ir.IsTest}
+	switch canonicalLang(e.Lang) {
 	case "go":
 		e.ToMod = resolveGoImportMod(imp.Spec, idx.goMods)
 	case "ts":
@@ -539,6 +629,10 @@ func resolveImport(ir *lang.FileIR, imp lang.ImportRef, idx *importIndex) FileIm
 		e.ToMod = resolveRustImportMod(ir.Path, imp.Spec, idx.rustMods)
 	case "swift":
 		e.ToMod = resolveSwiftImportMod(imp.Spec, idx.swiftMods)
+	case "cpp":
+		if target := resolveCppImport(ir.Path, imp.Spec, idx.cppFiles, idx.cppByBase); target != "" && target != ir.Path {
+			e.ToFile, e.ToMod = target, idx.cppFiles[target].Module
+		}
 	}
 	return e
 }

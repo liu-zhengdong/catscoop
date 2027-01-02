@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/liu-zhengdong/catscoop/internal/lang"
+	"github.com/liu-zhengdong/catscoop/internal/lang/cpp"
 	"github.com/liu-zhengdong/catscoop/internal/lang/golang"
 	"github.com/liu-zhengdong/catscoop/internal/lang/java"
 	"github.com/liu-zhengdong/catscoop/internal/lang/python"
@@ -62,11 +63,22 @@ var extLangMap = map[string]string{
 	".py":    "python",
 	".rs":    "rust",
 	".swift": "swift",
+	".c":     "c",
+	".cc":    "cpp",
+	".cpp":   "cpp",
+	".cxx":   "cpp",
+	".h":     "cpp",
+	".hh":    "cpp",
+	".hpp":   "cpp",
+	".hxx":   "cpp",
+	".cu":    "cuda",
+	".cuh":   "cuda",
+	".asc":   "ascendc",
 }
 
 var ignoredFileSuffixes = []string{".d.ts", ".d.mts", ".d.cts", ".min.js", ".bundle.js"}
 
-// DetectLanguage returns canonical language id ("go"|"ts"|"tsx"|"js"|"jsx"|"vue"|"ets"|"java"|"python"|"rust"|"swift") or "".
+// DetectLanguage returns canonical language id or "".
 func DetectLanguage(relPath string) string {
 	norm := strings.ReplaceAll(relPath, "\\", "/")
 	if ShouldIgnorePath(norm) {
@@ -83,7 +95,8 @@ func DetectLanguage(relPath string) string {
 
 func IsTestFile(relPath string) bool {
 	norm := strings.ToLower(strings.ReplaceAll(relPath, "\\", "/"))
-	if strings.HasSuffix(norm, "_test.go") || strings.HasSuffix(norm, "_test.rs") || strings.HasSuffix(norm, "_tests.rs") {
+	if strings.HasSuffix(norm, "_test.go") || strings.HasSuffix(norm, "_test.rs") || strings.HasSuffix(norm, "_tests.rs") ||
+		isCppTestSuffix(norm) {
 		return true
 	}
 	if strings.Contains(norm, "/src/test/") || strings.HasPrefix(norm, "src/test/") ||
@@ -118,8 +131,24 @@ var langAnalyzers = map[string]func(string, []byte, bool) lang.FileIR{
 	"ets":    func(p string, s []byte, t bool) lang.FileIR { return tsreact.AnalyzeWithTag(p, s, "ets", false, t) },
 	"java":   java.Analyze,
 	"python": python.Analyze,
-	"rust":   rust.Analyze,
-	"swift":  swift.Analyze,
+	"rust":    rust.Analyze,
+	"swift":   swift.Analyze,
+	"c":       func(p string, s []byte, t bool) lang.FileIR { return cpp.AnalyzeWithTag(p, s, "c", t) },
+	"cpp":     cpp.Analyze,
+	"cuda":    func(p string, s []byte, t bool) lang.FileIR { return cpp.AnalyzeWithTag(p, s, "cuda", t) },
+	"ascendc": func(p string, s []byte, t bool) lang.FileIR { return cpp.AnalyzeWithTag(p, s, "ascendc", t) },
+}
+
+func isCppTestSuffix(norm string) bool {
+	for _, suf := range []string{
+		"_test.c", "_test.cc", "_test.cpp", "_test.cxx", "_test.cu", "_test.asc",
+		"_tests.c", "_tests.cc", "_tests.cpp", "_tests.cxx", "_tests.cu", "_tests.asc",
+	} {
+		if strings.HasSuffix(norm, suf) {
+			return true
+		}
+	}
+	return false
 }
 
 // Analyze dispatches a source file to the registered AST analyzer.

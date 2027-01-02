@@ -45,6 +45,7 @@ func MergeRatchets(base, ours, theirs *Ratchet) (Ratchet, []string) {
 		FileKBBuffer:          mergeFloat3Way(bLim.FileKBBuffer, hasBase, ours.Limits.FileKBBuffer, theirs.Limits.FileKBBuffer, true, "fileKBBuffer", &notes),
 		NewFuncMaxLOC:         mergeInt3Way(bLim.NewFuncMaxLOC, hasBase, ours.Limits.NewFuncMaxLOC, theirs.Limits.NewFuncMaxLOC, true, "newFuncMaxLoc", &notes),
 		FuncBuffer:            mergeInt3Way(bLim.FuncBuffer, hasBase, ours.Limits.FuncBuffer, theirs.Limits.FuncBuffer, true, "funcBuffer", &notes),
+		NewKernelFuncMaxLOC:   mergePositiveCap3Way(bLim.NewKernelFuncMaxLOC, hasBase, ours.Limits.NewKernelFuncMaxLOC, theirs.Limits.NewKernelFuncMaxLOC, "newKernelFuncMaxLoc", &notes),
 		NewComponentMaxStates: mergeInt3Way(bLim.NewComponentMaxStates, hasBase, ours.Limits.NewComponentMaxStates, theirs.Limits.NewComponentMaxStates, true, "newComponentMaxStates", &notes),
 		StateBuffer:           mergeInt3Way(bLim.StateBuffer, hasBase, ours.Limits.StateBuffer, theirs.Limits.StateBuffer, true, "stateBuffer", &notes),
 		MaxCouplingEdges:      mergeInt3Way(bLim.MaxCouplingEdges, hasBase, ours.Limits.MaxCouplingEdges, theirs.Limits.MaxCouplingEdges, true, "maxCouplingEdges", &notes),
@@ -178,6 +179,31 @@ func mergeInt3Way(bVal int, hasBase bool, oVal, tVal int, lowerStricter bool, la
 	if (lowerStricter && tVal < oVal) || (!lowerStricter && tVal > oVal) {
 		win = tVal
 	}
+	*notes = append(*notes, fmt.Sprintf("%s: 并发修改 (%d vs %d) -> 取更严 %d", label, oVal, tVal, win))
+	return win
+}
+
+// mergePositiveCap3Way merges an optional upper-bound cap where 0 means disabled/exempt
+// and any positive value is a stricter cap (smaller positive value is stricter).
+func mergePositiveCap3Way(bVal int, hasBase bool, oVal, tVal int, label string, notes *[]string) int {
+	if oVal == tVal {
+		return oVal
+	}
+	if hasBase {
+		if oVal == bVal {
+			return tVal
+		}
+		if tVal == bVal {
+			return oVal
+		}
+	}
+	if oVal <= 0 {
+		return tVal
+	}
+	if tVal <= 0 {
+		return oVal
+	}
+	win := min(oVal, tVal)
 	*notes = append(*notes, fmt.Sprintf("%s: 并发修改 (%d vs %d) -> 取更严 %d", label, oVal, tVal, win))
 	return win
 }

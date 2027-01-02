@@ -16,9 +16,9 @@ var (
 	strLitRe   = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`" + `(?:\\.|[^` + "`" + `\\])*` + "`")
 	numLitRe   = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
 	wsRe       = regexp.MustCompile(`\s+`)
-	trivialRe  = regexp.MustCompile(`^(?:[{}\[\](),;:]+|(?:package|import)\b.*|\}\s*else\s*\{|if\s+err\s*!=\s*nil\s*\{|return(?:\s+(?:nil|err|null|false|true))?;?)$`)
+	trivialRe  = regexp.MustCompile(`^(?:[{}\[\](),;:]+|(?:package|import|#include)\b.*|#pragma\s+once\b.*|\}\s*else\s*\{|if\s+err\s*!=\s*nil\s*\{|return(?:\s+(?:nil|err|null|false|true))?;?)$`)
 	codeDebtRe = regexp.MustCompile(`\b(?:TODO|FIXME|HACK)\b|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable|@SuppressWarnings|#\s*(?:type:\s*ignore|noqa\b)`)
-	testSkipRe = regexp.MustCompile(`\bt\.Skip(?:f|Now)?\s*\(|\b(?:it|test|describe)\.skip\s*\(|@Disabled\b|@Ignore\b|@pytest\.mark\.skip\b|@unittest\.skip\b|#\[ignore\b|\bXCTSkip\s*\(`)
+	testSkipRe = regexp.MustCompile(`\bt\.Skip(?:f|Now)?\s*\(|\b(?:it|test|describe)\.skip\s*\(|@Disabled\b|@Ignore\b|@pytest\.mark\.skip\b|@unittest\.skip\b|#\[ignore\b|\bXCTSkip\s*\(|\bGTEST_SKIP\s*\(`)
 	allowRe    = regexp.MustCompile(`(?:catscoop|perf):allow\s+\S`)
 )
 

@@ -21,6 +21,7 @@ type RatchetLimits struct {
 	FileKBBuffer          float64 `json:"fileKBBuffer,omitempty"`
 	NewFuncMaxLOC         int     `json:"newFuncMaxLoc"`
 	FuncBuffer            int     `json:"funcBuffer"`
+	NewKernelFuncMaxLOC   int     `json:"newKernelFuncMaxLoc,omitempty"` // 0 = exempt device kernels; >0 = dedicated cap
 	NewComponentMaxStates int     `json:"newComponentMaxStates,omitempty"`
 	StateBuffer           int     `json:"stateBuffer,omitempty"`
 	MaxCouplingEdges      int     `json:"maxCouplingEdges"`
@@ -78,6 +79,16 @@ func DefaultLimits() RatchetLimits {
 	}
 }
 
+func funcMaxLOCLimit(lim RatchetLimits, fn lang.FuncInfo) (int, bool) {
+	if fn.Kernel {
+		if lim.NewKernelFuncMaxLOC <= 0 {
+			return 0, false
+		}
+		return lim.NewKernelFuncMaxLOC, true
+	}
+	return lim.NewFuncMaxLOC, true
+}
+
 func BuildInitialRatchet(scan *WorkspaceScan) Ratchet {
 	lim := DefaultLimits()
 	lim.MaxCouplingEdges = scan.Metrics.NetCouplingEdges
@@ -102,11 +113,13 @@ func BuildInitialRatchet(scan *WorkspaceScan) Ratchet {
 			r.Files[f.Path] = f.LOC
 		}
 		for _, fn := range f.Functions {
-			if fn.LOC >= lim.NewFuncMaxLOC {
-				key := fmt.Sprintf("%s::%s", f.Path, fn.DisplayName)
-				if fn.LOC > r.Funcs[key] {
-					r.Funcs[key] = fn.LOC
-				}
+			maxLOC, active := funcMaxLOCLimit(lim, fn)
+			if !active || fn.LOC < maxLOC {
+				continue
+			}
+			key := fmt.Sprintf("%s::%s", f.Path, fn.DisplayName)
+			if fn.LOC > r.Funcs[key] {
+				r.Funcs[key] = fn.LOC
 			}
 		}
 	}
@@ -186,7 +199,8 @@ func EvaluateRatchet(scan *WorkspaceScan, r *Ratchet) GateResult {
 			continue
 		}
 		for _, fn := range f.Functions {
-			if fn.LOC < lim.NewFuncMaxLOC {
+			maxLOC, active := funcMaxLOCLimit(lim, fn)
+			if !active || fn.LOC < maxLOC {
 				continue
 			}
 			key := fmt.Sprintf("%s::%s", f.Path, fn.DisplayName)
@@ -203,8 +217,8 @@ func EvaluateRatchet(scan *WorkspaceScan, r *Ratchet) GateResult {
 				}
 			} else {
 				res.Violations = append(res.Violations, GateViolation{
-					Rule: "new-long-func", Target: fmt.Sprintf("%s:%d", f.Path, fn.Line), Actual: fn.LOC, Limit: lim.NewFuncMaxLOC - 1,
-					Message: fmt.Sprintf("新增超长函数 %s:%d %s() 达 %d 行（上限 <%d）", f.Path, fn.Line, fn.DisplayName, fn.LOC, lim.NewFuncMaxLOC),
+					Rule: "new-long-func", Target: fmt.Sprintf("%s:%d", f.Path, fn.Line), Actual: fn.LOC, Limit: maxLOC - 1,
+					Message: fmt.Sprintf("新增超长函数 %s:%d %s() 达 %d 行（上限 <%d）", f.Path, fn.Line, fn.DisplayName, fn.LOC, maxLOC),
 				})
 			}
 		}
@@ -280,6 +294,10 @@ func TightenRatchet(scan *WorkspaceScan, r *Ratchet) (Ratchet, int) {
 			continue
 		}
 		for _, fn := range f.Functions {
+			maxLOC, active := funcMaxLOCLimit(next.Limits, fn)
+			if !active || fn.LOC < maxLOC {
+				continue
+			}
 			key := fmt.Sprintf("%s::%s", f.Path, fn.DisplayName)
 			if fn.LOC > curFuncs[key] {
 				curFuncs[key] = fn.LOC
@@ -289,7 +307,7 @@ func TightenRatchet(scan *WorkspaceScan, r *Ratchet) (Ratchet, int) {
 	nextFuncs := map[string]int{}
 	for k, base := range r.Funcs {
 		cur, ok := curFuncs[k]
-		if !ok || cur < next.Limits.NewFuncMaxLOC {
+		if !ok {
 			tightened++
 			continue
 		}

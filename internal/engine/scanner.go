@@ -270,6 +270,17 @@ func buildHeadArtifacts(files map[string]*lang.FileIR) ([]HotspotItem, []Monolit
 			Path: ir.Path, Lang: l, Module: ir.Module, LOC: ir.LOC, Bytes: ir.Bytes,
 		})
 		for _, fn := range ir.Functions {
+			if fn.Kernel {
+				if fn.LOC >= 500 || fn.Branches >= 80 {
+					hotspots = append(hotspots, HotspotItem{
+						Kind: "func", Lang: l, Path: ir.Path, Line: fn.Line, EndLine: fn.EndLine,
+						Symbol: fn.DisplayName + "()",
+						Metric: fmt.Sprintf("%d 行 · %d 分支 [kernel]", fn.LOC, fn.Branches),
+						Score:  max(1, fn.LOC-300) + fn.Branches*2, LOC: fn.LOC, Branches: fn.Branches,
+					})
+				}
+				continue
+			}
 			if fn.LOC >= 120 || fn.Branches >= 25 {
 				hotspots = append(hotspots, HotspotItem{
 					Kind: "func", Lang: l, Path: ir.Path, Line: fn.Line, EndLine: fn.EndLine,
