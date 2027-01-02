@@ -42,6 +42,8 @@ var (
 		"__device__":      true,
 		"__simd_vf__":     true,
 		"__simd_callee__": true,
+		"__simt_vf__":     true,
+		"__simt_callee__": true,
 		"__kernel":        true,
 	}
 	maskedQualifiers = map[string]bool{
@@ -51,6 +53,10 @@ var (
 		"__host__":        true,
 		"__simd_vf__":     true,
 		"__simd_callee__": true,
+		"__simt_vf__":     true,
+		"__simt_callee__": true,
+		"__VEC_SCOPE__":   true,
+		"__SIMT_SCOPE__":  true,
 		"__kernel":        true,
 		"__ubuf__":        true,
 		"__gm__":          true,
@@ -125,6 +131,7 @@ func AnalyzeWithTag(relPath string, src []byte, langTag string, isTest bool) lan
 		kernelMacros: kernelMacros,
 	}
 	w.walk(tree.RootNode(), "")
+	collectCppStateScope(tree.RootNode(), w.l, w.masked, w.relPath, &ir)
 	return ir
 }
 

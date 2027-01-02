@@ -10,41 +10,140 @@ import (
 
 var (
 	pyRemoteStorePkgs = []string{"redis", "aioredis", "pymemcache", "etcd3", "memcache"}
-	pyMutableCalls    = []string{"dict(", "set(", "defaultdict(", "OrderedDict(", "deque(", "Lock(", "RLock(", "Semaphore(", "Event("}
-	pyMutatorMethods  = map[string]bool{"add": true, "update": true, "remove": true, "discard": true, "pop": true, "popitem": true, "clear": true, "setdefault": true}
-	pyStaticLitTypes  = map[string]bool{"string": true, "integer": true, "float": true, "true": true, "false": true, "none": true}
+	pyCallKinds       = map[string]string{
+		"Lock": "lock", "RLock": "lock", "Semaphore": "lock", "BoundedSemaphore": "lock", "Condition": "lock",
+		"Event": "sync", "Barrier": "sync", "Queue": "sync", "LifoQueue": "sync",
+		"PriorityQueue": "sync", "SimpleQueue": "sync", "local": "sync", "ContextVar": "sync",
+		"dict": "mut", "set": "mut", "defaultdict": "mut", "OrderedDict": "mut", "deque": "mut", "Counter": "mut",
+	}
+	pyMutatorMethods = map[string]bool{
+		"add": true, "update": true, "remove": true, "discard": true, "pop": true, "popitem": true,
+		"clear": true, "setdefault": true, "append": true, "extend": true, "insert": true,
+		"sort": true, "reverse": true, "appendleft": true, "extendleft": true, "popleft": true,
+		"acquire": true, "release": true, "put": true, "put_nowait": true,
+	}
+	pyStaticLitTypes = map[string]bool{
+		"string": true, "concatenated_string": true, "integer": true, "float": true,
+		"true": true, "false": true, "none": true,
+	}
 	pyStaticCollTypes = map[string]bool{"list": true, "tuple": true, "set": true, "dictionary": true, "pair": true}
-	pyStaticDepth     = map[string]int{"set": 1, "dict": 2}
+	pyEmptyCtorNames  = map[string]bool{"dict": true, "set": true, "list": true}
 	pyAsyncDecs       = []string{"celery", "shared_task", "task", "scheduled", "crontab", "repeat_every"}
 	pyAsyncCalls      = []string{"create_task(", "threading.Thread(", "Thread("}
 )
+
+const pyStaticMaxDepth = 5
 
 func isPyRemoteStoreImport(spec string) bool {
 	return lang.MatchesPkgPrefix(spec, pyRemoteStorePkgs, ".")
 }
 
-// classifyPyContainerValue identifies module/class-scope mutable container initializers.
-// Only non-empty primitive-literal dict/set initializers qualify as static lookup candidates;
-// empty containers (`{}`, `set()`, `set([])`) and dynamic initializers (`dict(load_snapshot())`)
-// are always counted as mutable runtime state.
+func pyCallFuncLeaf(call *gts.Node, l *gts.Language, src []byte) string {
+	fn := call.ChildByFieldName("function", l)
+	if fn == nil {
+		return ""
+	}
+	if fn.Type(l) == "attribute" {
+		return lang.FieldText(fn, l, "attribute", src)
+	}
+	return strings.TrimSpace(fn.Text(src))
+}
+
+func hasNonCommentChild(n *gts.Node, l *gts.Language) bool {
+	for i := 0; n != nil && i < n.NamedChildCount(); i++ {
+		if n.NamedChild(i).Type(l) != "comment" {
+			return true
+		}
+	}
+	return false
+}
+
+func isPyStaticLiteralTree(n *gts.Node, l *gts.Language, depth int, allowEmpty bool) bool {
+	if n == nil {
+		return false
+	}
+	t := n.Type(l)
+	if pyStaticLitTypes[t] {
+		return true
+	}
+	if t == "unary_operator" {
+		arg := n.ChildByFieldName("argument", l)
+		return arg != nil && (arg.Type(l) == "integer" || arg.Type(l) == "float")
+	}
+	if depth <= 0 || !pyStaticCollTypes[t] {
+		return false
+	}
+	items := 0
+	for i := 0; i < n.NamedChildCount(); i++ {
+		ch := n.NamedChild(i)
+		if ch.Type(l) == "comment" {
+			continue
+		}
+		items++
+		if !isPyStaticLiteralTree(ch, l, depth-1, true) {
+			return false
+		}
+	}
+	return items > 0 || allowEmpty
+}
+
+// classifyPyContainerValue identifies module/class-scope mutable container initializers
+// for single-file StateSurface accounting. Only non-empty primitive-literal dict/set
+// initializers qualify as static lookup candidates; empty containers (`{}`, `set()`, `set([])`)
+// and dynamic initializers (`dict(load_snapshot())`) count as mutable runtime state.
 func classifyPyContainerValue(val *gts.Node, l *gts.Language, src []byte) (isContainer bool, staticCandidate bool) {
 	if val == nil {
 		return false, false
 	}
 	vt := val.Type(l)
 	if vt == "dictionary" || vt == "set" {
-		return true, lang.IsStaticLiteralTree(val, l, pyStaticLitTypes, pyStaticCollTypes, 2)
+		return true, isPyStaticLiteralTree(val, l, pyStaticMaxDepth, false)
 	}
-	if vt != "call" || !lang.ContainsAny(val.Text(src), pyMutableCalls) {
+	if vt != "call" {
+		return false, false
+	}
+	leaf := pyCallFuncLeaf(val, l, src)
+	if pyCallKinds[leaf] == "" {
 		return false, false
 	}
 	args := val.ChildByFieldName("arguments", l)
-	depth := pyStaticDepth[lang.FieldText(val, l, "function", src)]
-	if depth == 0 || args == nil || args.NamedChildCount() != 1 {
-		return true, false
+	staticCand := (leaf == "set" || leaf == "dict") && args != nil && args.NamedChildCount() == 1 &&
+		pyStaticCollTypes[args.NamedChild(0).Type(l)] &&
+		isPyStaticLiteralTree(args.NamedChild(0), l, pyStaticMaxDepth, false)
+	return true, staticCand
+}
+
+// classifyPyTopStateKind classifies a module/class-level RHS value for cross-file StateScope.
+// Empty containers (`{}`, `[]`, `set()`, `dict([])`) and sync/lock/dynamic-collection primitives
+// classify as "lock" | "sync" | "mut"; non-empty populated tables and general bindings classify
+// as "dep" so read-only config tables stay zero-noise while any cross-file mutation is caught.
+func classifyPyTopStateKind(val *gts.Node, l *gts.Language, src []byte) string {
+	if val == nil {
+		return ""
 	}
-	arg := args.NamedChild(0)
-	return true, pyStaticCollTypes[arg.Type(l)] && lang.IsStaticLiteralTree(arg, l, pyStaticLitTypes, pyStaticCollTypes, depth)
+	vt := val.Type(l)
+	if vt == "dictionary" || vt == "list" {
+		if !hasNonCommentChild(val, l) {
+			return "mut"
+		}
+		return "dep"
+	}
+	if vt != "call" {
+		return "dep"
+	}
+	leaf := pyCallFuncLeaf(val, l, src)
+	if pyEmptyCtorNames[leaf] {
+		args := val.ChildByFieldName("arguments", l)
+		if args == nil || args.NamedChildCount() == 0 ||
+			(args.NamedChildCount() == 1 && pyStaticCollTypes[args.NamedChild(0).Type(l)] && !hasNonCommentChild(args.NamedChild(0), l)) {
+			return "mut"
+		}
+		return "dep"
+	}
+	if kind := pyCallKinds[leaf]; kind != "" {
+		return kind
+	}
+	return "dep"
 }
 
 func pySubscriptBaseIdent(n *gts.Node, l *gts.Language, src []byte) string {

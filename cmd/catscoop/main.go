@@ -310,11 +310,12 @@ func runHotspots(args []string) error {
 	}
 	if *asJSON {
 		b, _ := json.MarshalIndent(map[string]any{
-			"metrics":    scan.Metrics,
-			"findings":   findings,
-			"hotspots":   hotspots,
-			"monoliths":  monoliths,
-			"duplicates": scan.Duplicates,
+			"metrics":     scan.Metrics,
+			"findings":    findings,
+			"hotspots":    hotspots,
+			"monoliths":   monoliths,
+			"duplicates":  scan.Duplicates,
+			"stateSpread": scan.StateSpread,
 		}, "", "  ")
 		fmt.Println(string(b))
 		return nil

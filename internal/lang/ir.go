@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 16
+const AnalyzerVersion = 17
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family and C/C++/CUDA/AscendC dialects into "cpp" so cross-file imports

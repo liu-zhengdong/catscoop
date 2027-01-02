@@ -113,3 +113,23 @@ func IsStaticLiteralTree(n *gts.Node, l *gts.Language, lits, colls map[string]bo
 	}
 	return true
 }
+
+// WalkNamed performs a pre-order traversal of named AST nodes, descending into a node's
+// named children only when visit returns true (mirroring go/ast.Inspect).
+func WalkNamed(n *gts.Node, visit func(*gts.Node) bool) {
+	if n == nil || !visit(n) {
+		return
+	}
+	for i := 0; i < n.NamedChildCount(); i++ {
+		WalkNamed(n.NamedChild(i), visit)
+	}
+}
+
+// ForEachFieldChild invokes fn for every direct child of n attached under the given grammar field.
+func ForEachFieldChild(n *gts.Node, l *gts.Language, field string, fn func(*gts.Node)) {
+	for i := 0; n != nil && i < n.ChildCount(); i++ {
+		if n.FieldNameForChild(i, l) == field {
+			fn(n.Child(i))
+		}
+	}
+}

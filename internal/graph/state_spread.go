@@ -14,7 +14,7 @@ import (
 // touched across multiple non-test files inside the same package/module boundary.
 type SharedStateItem struct {
 	Key        string `json:"key"`    // "<pkg>::<symbol>"
-	Pkg        string `json:"pkg"`    // Go package dir or TS defining file
+	Pkg        string `json:"pkg"`    // package/directory or defining module file
 	Module     string `json:"module"` // logical module bucket
 	Lang       string `json:"lang"`
 	Symbol     string `json:"symbol"` // e.g. "Engine.mu" / "Server.remoteState.groups"
@@ -90,20 +90,23 @@ func analyzeStateSpread(files map[string]*lang.FileIR, impIdx *importIndex) Stat
 	var sum StateSpreadSummary
 	goPkgs := map[string][]*lang.FileIR{}
 	var tsFiles []*lang.FileIR
+	var pyFiles []*lang.FileIR
+	var cppFiles []*lang.FileIR
 
 	for _, ir := range files {
 		if ir == nil || ir.IsTest {
 			continue
 		}
-		cl := canonicalLang(ir.Lang)
-		if cl == "go" {
-			pkgDir := path.Dir(ir.Path)
-			if pkgDir == "." || pkgDir == "" {
-				pkgDir = "root"
-			}
+		switch canonicalLang(ir.Lang) {
+		case "go":
+			pkgDir := pkgDirOf(ir.Path)
 			goPkgs[pkgDir] = append(goPkgs[pkgDir], ir)
-		} else if cl == "ts" {
+		case "ts":
 			tsFiles = append(tsFiles, ir)
+		case "python":
+			pyFiles = append(pyFiles, ir)
+		case "cpp":
+			cppFiles = append(cppFiles, ir)
 		}
 	}
 
@@ -115,7 +118,15 @@ func analyzeStateSpread(files map[string]*lang.FileIR, impIdx *importIndex) Stat
 		states = append(states, pkgStates...)
 		hosts = append(hosts, pkgHosts...)
 	}
-	states = append(states, analyzeTSModuleStateSpread(tsFiles, impIdx)...)
+	states = append(states, analyzeImportStateSpread("ts", tsFiles, func(from, spec string) string {
+		return resolveTSImport(from, spec, impIdx.tsFiles)
+	})...)
+	states = append(states, analyzeImportStateSpread("python", pyFiles, func(from, spec string) string {
+		return resolvePythonImport(from, spec, impIdx.pyFiles)
+	})...)
+	cppStates, cppHosts := analyzeCppStateSpread(cppFiles, impIdx)
+	states = append(states, cppStates...)
+	hosts = append(hosts, cppHosts...)
 
 	slices.SortFunc(states, func(a, b SharedStateItem) int {
 		return cmp.Or(cmp.Compare(b.Spread, a.Spread), cmp.Compare(b.Files, a.Files), cmp.Compare(a.Key, b.Key))
@@ -134,6 +145,14 @@ func analyzeStateSpread(files map[string]*lang.FileIR, impIdx *importIndex) Stat
 	sum.SharedStates = states
 	sum.HostSpans = hosts
 	return sum
+}
+
+func pkgDirOf(p string) string {
+	d := path.Dir(p)
+	if d == "." || d == "" {
+		return "root"
+	}
+	return d
 }
 
 func buildGoPkgSchema(pkgFiles []*lang.FileIR) goPkgSchema {
@@ -273,18 +292,21 @@ func analyzeGoPackageSpread(pkgDir string, pkgFiles []*lang.FileIR) ([]SharedSta
 			}
 		}
 	}
-	return finalizeGoSpread(sc, stateMap, hostMap)
+	return finalizeStructSpread(stateMap, hostMap, func(_, owner string) bool { return sc.stateful[owner] }, func(acc *stateAcc) string { return acc.pkg + "::" + acc.symbol }, func(acc *hostAcc) string { return acc.pkg + "::" + acc.typ })
 }
 
-func finalizeGoSpread(sc goPkgSchema, stateMap map[string]*stateAcc, hostMap map[string]*hostAcc) ([]SharedStateItem, []HostSpanItem) {
+func finalizeStructSpread(stateMap map[string]*stateAcc, hostMap map[string]*hostAcc, isStateful func(declFile, owner string) bool, stateKey func(*stateAcc) string, hostKey func(*hostAcc) string) ([]SharedStateItem, []HostSpanItem) {
 	var states []SharedStateItem
 	for _, acc := range stateMap {
 		nFiles, nWriters := len(acc.files), len(acc.writers)
 		if nFiles < 2 {
 			continue
 		}
-		if acc.owner != "" && !sc.stateful[acc.owner] {
+		if acc.owner != "" && !isStateful(acc.declFile, acc.owner) {
 			host := hostMap[acc.owner]
+			if host == nil {
+				host = hostMap[acc.declFile+"::"+acc.owner]
+			}
 			if host == nil || len(host.files) < 2 || nWriters < 2 {
 				continue
 			}
@@ -294,7 +316,7 @@ func finalizeGoSpread(sc goPkgSchema, stateMap map[string]*stateAcc, hostMap map
 			continue
 		}
 		states = append(states, SharedStateItem{
-			Key: acc.pkg + "::" + acc.symbol, Pkg: acc.pkg, Module: acc.module, Lang: acc.lang,
+			Key: stateKey(acc), Pkg: acc.pkg, Module: acc.module, Lang: acc.lang,
 			Symbol: acc.symbol, Kind: kind, DeclFile: acc.declFile,
 			Files: nFiles, WriteFiles: nWriters, Spread: (nFiles - 1) + max(0, nWriters-1),
 		})
@@ -306,7 +328,7 @@ func finalizeGoSpread(sc goPkgSchema, stateMap map[string]*stateAcc, hostMap map
 			continue
 		}
 		hosts = append(hosts, HostSpanItem{
-			Key: acc.pkg + "::" + acc.typ, Pkg: acc.pkg, Module: acc.module, Lang: acc.lang,
+			Key: hostKey(acc), Pkg: acc.pkg, Module: acc.module, Lang: acc.lang,
 			Type: acc.typ, DeclFile: acc.declFile, Files: len(acc.files), Methods: acc.methods,
 		})
 	}
@@ -325,25 +347,28 @@ func normalizeStateKind(kind string, writers int) string {
 	return ""
 }
 
-func analyzeTSModuleStateSpread(tsFiles []*lang.FileIR, impIdx *importIndex) []SharedStateItem {
-	slices.SortFunc(tsFiles, func(a, b *lang.FileIR) int { return cmp.Compare(a.Path, b.Path) })
+func analyzeImportStateSpread(langTag string, modFiles []*lang.FileIR, resolve func(from, spec string) string) []SharedStateItem {
+	if len(modFiles) == 0 {
+		return nil
+	}
+	slices.SortFunc(modFiles, func(a, b *lang.FileIR) int { return cmp.Compare(a.Path, b.Path) })
 
 	type exportKey struct{ file, name string }
 	exported := map[exportKey]*stateAcc{}
 
-	for _, ir := range tsFiles {
+	for _, ir := range modFiles {
 		if ir.StateScope == nil {
 			continue
 		}
 		for _, d := range ir.StateScope.Decls {
-			if d.Owner != "" || d.Kind != "mut" {
+			if d.Owner != "" || d.Kind == "" {
 				continue
 			}
 			k := exportKey{file: ir.Path, name: d.Name}
 			if exported[k] == nil {
 				exported[k] = &stateAcc{
-					pkg: ir.Path, module: ir.Module, lang: "ts",
-					symbol: path.Base(ir.Path) + "." + d.Name, kind: "mut", declFile: ir.Path,
+					pkg: ir.Path, module: ir.Module, lang: langTag,
+					symbol: path.Base(ir.Path) + "." + d.Name, kind: d.Kind, declFile: ir.Path,
 					files: map[string]bool{ir.Path: true}, writers: map[string]bool{},
 				}
 			}
@@ -353,16 +378,22 @@ func analyzeTSModuleStateSpread(tsFiles []*lang.FileIR, impIdx *importIndex) []S
 		return nil
 	}
 
-	for _, ir := range tsFiles {
+	for _, ir := range modFiles {
 		if ir.StateScope == nil {
 			continue
 		}
 		for _, ref := range ir.StateScope.Refs {
 			spec, orig, ok := strings.Cut(ref.Target, "::")
 			if !ok {
+				// Same-file write marker (e.g. Python `global x` mutation inside declaring file).
+				if ref.Write {
+					if acc := exported[exportKey{file: ir.Path, name: ref.Target}]; acc != nil {
+						acc.writers[ir.Path] = true
+					}
+				}
 				continue
 			}
-			dst := resolveTSImport(ir.Path, spec, impIdx.tsFiles)
+			dst := resolve(ir.Path, spec)
 			acc := exported[exportKey{file: dst, name: orig}]
 			if dst == "" || dst == ir.Path || acc == nil {
 				continue
@@ -380,10 +411,14 @@ func analyzeTSModuleStateSpread(tsFiles []*lang.FileIR, impIdx *importIndex) []S
 		if nFiles < 2 {
 			continue
 		}
+		kind := normalizeStateKind(acc.kind, nWriters)
+		if kind == "" {
+			continue
+		}
 		name := strings.TrimPrefix(acc.symbol, path.Base(acc.declFile)+".")
 		out = append(out, SharedStateItem{
 			Key: acc.declFile + "::" + name, Pkg: acc.pkg, Module: acc.module, Lang: acc.lang,
-			Symbol: acc.symbol, Kind: acc.kind, DeclFile: acc.declFile,
+			Symbol: acc.symbol, Kind: kind, DeclFile: acc.declFile,
 			Files: nFiles, WriteFiles: nWriters, Spread: (nFiles - 1) + max(0, nWriters-1),
 		})
 	}

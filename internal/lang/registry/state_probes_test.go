@@ -246,8 +246,11 @@ export function update(id: string) { inFlight.add(id); cache.set(id, Date.now())
 	pySrc := []byte(`
 ALLOWED_EXT = {"png", "jpg"}
 MIME_MAP = {"png": "image/png"}
+NESTED_CFG = {"200": (8, [-1, 2, 3])}
 STATIC_SET = set(["a", "b"])
 STATIC_DICT = dict([("a", 1)])
+IMMUTABLE = frozenset(["a", "b"])
+NOT_A_SET = offset(16)
 live_cache = {}
 live_seen = set()
 from_snap = dict(load_snapshot())
@@ -260,7 +263,7 @@ def touch(k):
 	if !ok {
 		t.Fatal("expected python detection")
 	}
-	// live_cache, live_seen, from_snap, explicit_empty, seeded_mut = 5; 4 read-only literals excluded.
+	// live_cache, live_seen, from_snap, explicit_empty, seeded_mut = 5; read-only nested literals, frozenset, offset excluded.
 	if irPy.StateSurface == nil || irPy.StateSurface.MutableFields != 5 {
 		t.Fatalf("expected 5 mutable Python containers (excluding read-only literal constants), got %+v", irPy.StateSurface)
 	}

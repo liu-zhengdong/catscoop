@@ -5,7 +5,9 @@ import (
 
 	"github.com/liu-zhengdong/catscoop/internal/graph"
 	"github.com/liu-zhengdong/catscoop/internal/lang"
+	"github.com/liu-zhengdong/catscoop/internal/lang/cpp"
 	"github.com/liu-zhengdong/catscoop/internal/lang/golang"
+	"github.com/liu-zhengdong/catscoop/internal/lang/python"
 	"github.com/liu-zhengdong/catscoop/internal/lang/tsreact"
 )
 
@@ -205,5 +207,431 @@ export function clearSidebar() {
 	}
 	if _, bad := byKey["web/src/lib/cache.ts::staticKinds"]; bad {
 		t.Fatalf("unmutated static lookup Set staticKinds should not be reported")
+	}
+}
+
+func TestAnalyzeStateSpread_PythonMutableGlobalClassAndReadonlyTables(t *testing.T) {
+	t.Parallel()
+	pyFiles := map[string]string{
+		"pkg/state.py": `
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+import re
+import threading
+from typing import Optional
+
+topic_cache: dict[str, int] = {}
+state_lock = threading.Lock()
+_GATE_SHA: Optional[str] = None
+_LOCAL_ONLY: Optional[str] = None
+PATCHED_TABLE = {"a": 1}
+
+# Read-only nested lookup tables & immutable bindings must stay zero-noise.
+MACHINE_DEFAULTS = {"200": (8, [-1, 2, 3])}
+ARMS_CFG = {"full": {}, "static": {"use_growth": False}}
+COMMENTED_CASES = [
+    # section A
+    ("W01", 8, [3, 3], (-2, 2)),
+]
+ALLOWED_EXT = {"png", "jpg"}
+NAMES = ["alpha", "beta"]
+FROZEN = frozenset(["x", "y"])
+PATTERN = re.compile(r"^[a-z]+$")
+CFG_PATH = Path("/tmp/cfg.json")
+OFFSET_VAL = offset(16)
+
+@dataclass
+class JobSpec:
+    name: str = ""
+
+class Status(Enum):
+    OK = 1
+
+class Registry:
+    items = {}
+
+def set_gate(v: str) -> None:
+    global _GATE_SHA, _LOCAL_ONLY
+    _GATE_SHA = v
+    _LOCAL_ONLY = v
+
+def shadow_local() -> None:
+    ALLOWED_EXT = {"tmp"}
+    ALLOWED_EXT.add("local")
+`,
+		"pkg/worker.py": `
+from typing import TYPE_CHECKING
+from pkg.state import (
+    topic_cache,
+    state_lock,
+    _GATE_SHA,
+    PATCHED_TABLE,
+    MACHINE_DEFAULTS,
+    ARMS_CFG,
+    COMMENTED_CASES,
+    ALLOWED_EXT,
+    NAMES,
+    FROZEN,
+    PATTERN,
+    CFG_PATH,
+    OFFSET_VAL,
+    Registry,
+)
+
+if TYPE_CHECKING:
+    from pkg.state import _LOCAL_ONLY
+
+def run(k: str) -> int:
+    with state_lock:
+        topic_cache[k] = 1
+        PATCHED_TABLE["b"] = 2
+        Registry.items[k] = True
+    return len(MACHINE_DEFAULTS) + len(ARMS_CFG) + len(COMMENTED_CASES) + len(ALLOWED_EXT) + len(NAMES) + len(FROZEN) + (1 if _GATE_SHA and PATTERN and CFG_PATH and OFFSET_VAL else 0)
+`,
+		"pkg/api.py": `
+import pkg.state as st
+from . import state as rel_state
+
+def clear_item(k: str) -> None:
+    with st.state_lock:
+        st.topic_cache.pop(k, None)
+        rel_state.Registry.items.pop(k, None)
+    _ = st.MACHINE_DEFAULTS.get("200")
+`,
+		"pkg/reader.py": `
+from pkg.state import topic_cache as tc, ALLOWED_EXT
+
+def has_item(k: str) -> bool:
+    return k in tc and "png" in ALLOWED_EXT
+`,
+	}
+
+	irMap := make(map[string]*lang.FileIR, len(pyFiles))
+	for p, src := range pyFiles {
+		ir := python.Analyze(p, []byte(src), false)
+		irMap[p] = &ir
+	}
+
+	sum := graph.AnalyzeStateSpread(irMap)
+	byKey := map[string]graph.SharedStateItem{}
+	for _, st := range sum.SharedStates {
+		byKey[st.Key] = st
+	}
+
+	tc, ok := byKey["pkg/state.py::topic_cache"]
+	if !ok || tc.Files != 4 || tc.WriteFiles != 2 || tc.Kind != "mut" {
+		t.Fatalf("topic_cache = %+v (ok=%v), want files=4 writeFiles=2 kind=mut", tc, ok)
+	}
+	lk, ok := byKey["pkg/state.py::state_lock"]
+	if !ok || lk.Files != 3 || lk.WriteFiles != 2 || lk.Kind != "lock" {
+		t.Fatalf("state_lock = %+v (ok=%v), want files=3 writeFiles=2 kind=lock", lk, ok)
+	}
+	gate, ok := byKey["pkg/state.py::_GATE_SHA"]
+	if !ok || gate.Files != 2 || gate.WriteFiles != 1 {
+		t.Fatalf("_GATE_SHA = %+v (ok=%v), want files=2 writeFiles=1", gate, ok)
+	}
+	pt, ok := byKey["pkg/state.py::PATCHED_TABLE"]
+	if !ok || pt.Files != 2 || pt.WriteFiles != 1 || pt.Kind != "dep-mut" {
+		t.Fatalf("PATCHED_TABLE = %+v (ok=%v), want files=2 writeFiles=1 kind=dep-mut", pt, ok)
+	}
+	reg, ok := byKey["pkg/state.py::Registry.items"]
+	if !ok || reg.Files != 3 || reg.WriteFiles != 2 {
+		t.Fatalf("Registry.items = %+v (ok=%v), want files=3 writeFiles=2", reg, ok)
+	}
+
+	for _, clean := range []string{
+		"pkg/state.py::_LOCAL_ONLY",
+		"pkg/state.py::MACHINE_DEFAULTS",
+		"pkg/state.py::ARMS_CFG",
+		"pkg/state.py::COMMENTED_CASES",
+		"pkg/state.py::ALLOWED_EXT",
+		"pkg/state.py::NAMES",
+		"pkg/state.py::FROZEN",
+		"pkg/state.py::PATTERN",
+		"pkg/state.py::CFG_PATH",
+		"pkg/state.py::OFFSET_VAL",
+	} {
+		if bad, exists := byKey[clean]; exists {
+			t.Fatalf("read-only/local Python symbol %s must not be reported: %+v", clean, bad)
+		}
+	}
+}
+
+func TestAnalyzeStateSpread_CppGlobalsClassHostAndZeroFalsePositives(t *testing.T) {
+	t.Parallel()
+	cppFiles := map[string]struct {
+		tag string
+		src string
+	}{
+		// 1. Stateful class + nested sub-struct + ptr redirect + multi-file host methods.
+		"src/engine/engine.h": {tag: "cpp", src: `
+#pragma once
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
+
+struct SubState {
+    std::atomic<uint64_t> epoch_{0};
+};
+
+class Engine {
+public:
+    mutable std::mutex mu_;
+    std::unordered_map<int, int> slots_;
+    SubState sub_;
+    Engine* peer_ = nullptr;
+
+    void TouchInline() {
+        std::lock_guard<std::mutex> lk(mu_);
+        slots_[0] = 1;
+        sub_.epoch_.fetch_add(1);
+    }
+    void Init();
+    void Run(Engine* other);
+};
+
+// Lock-free stateful host split across files with multi-file writes.
+struct Pipeline {
+    int stage_ = 0;
+    void StepA();
+    void StepB();
+};
+
+// Single-consumer extern must NOT be flagged.
+extern int g_single_only;
+`},
+		"src/engine/engine_init.cpp": {tag: "cpp", src: `
+#include "engine.h"
+int g_single_only = 0;
+static int file_private = 0;
+namespace { int anon_private = 0; }
+
+void Engine::Init() {
+    std::unique_lock<std::mutex> lk(this->mu_);
+    slots_.emplace(1, 2);
+    g_single_only = 1;
+    file_private++;
+    anon_private++;
+}
+
+void Pipeline::StepA() {
+    stage_ = 1;
+}
+`},
+		"src/engine/engine_run.cpp": {tag: "cpp", src: `
+#include "engine.h"
+static int file_private = 0;
+namespace { int anon_private = 0; }
+
+void Engine::Run(Engine* other) {
+    other->mu_.lock();
+    auto* p = other->peer_;
+    p->slots_.clear();
+    sub_.epoch_.store(2);
+    other->mu_.unlock();
+    file_private += 2;
+    anon_private += 2;
+}
+
+void Pipeline::StepB() {
+    stage_ = 2;
+}
+`},
+		// 2. Cross-directory mutable globals via shared header.
+		"include/shared_state.h": {tag: "cpp", src: `
+#pragma once
+#include <atomic>
+extern int g_mode;
+inline std::atomic<int> g_inflight{0};
+static int g_hdr_leak = 0;
+inline constexpr uint32_t kStatSlotMain = 0U;
+static constexpr int kEvtStatsRead = 6;
+const char* const kTag = "v1";
+`},
+		"src/worker/w1.cpp": {tag: "cpp", src: `
+#include "shared_state.h"
+int g_mode = 0;
+int runW1() {
+    g_mode = 1;
+    g_inflight.fetch_add(1);
+    g_hdr_leak++;
+    return int(kStatSlotMain) + kEvtStatsRead + int(kTag[0]);
+}
+`},
+		"src/worker/w2.cpp": {tag: "cpp", src: `
+#include "shared_state.h"
+int runW2() {
+    return g_mode + g_inflight.load() + g_hdr_leak + int(kStatSlotMain) + kEvtStatsRead;
+}
+`},
+		// 3. Zero-overhead a5kit headers + AscendC POD DTOs + namespace free functions -> ZERO noise.
+		"common/a5kit/host_workspace.h": {tag: "cpp", src: `
+#pragma once
+#include <atomic>
+#include <mutex>
+#include <vector>
+namespace a5kit {
+inline constexpr uint32_t kAlign = 32U;
+struct UbArena {
+    uint32_t offset = 0;
+    __aicore__ inline constexpr uint32_t Alloc(uint32_t n) { offset += n; return offset; }
+};
+template <typename T>
+class HostWorkspaceCache {
+public:
+    void* GetPtr(int dev) {
+        std::lock_guard<std::mutex> lk(mu_);
+        return entries_.empty() ? nullptr : &entries_[0];
+    }
+private:
+    struct TlsSlot { int dev = -1; };
+    static TlsSlot& tlsSlot() { static thread_local TlsSlot slot; return slot; }
+    mutable std::mutex mu_;
+    std::atomic<uint64_t> epoch_{1};
+    std::vector<T> entries_;
+};
+} // namespace a5kit
+`},
+		"src/op_kernel/scan_launch.h": {tag: "ascendc", src: `
+#pragma once
+#include <cstdint>
+struct SelScanShape {
+    int64_t batch;
+    int64_t length;
+    int64_t dim;
+    int64_t state;
+};
+namespace {
+inline constexpr uint32_t kSlotAux = 64U;
+}
+`},
+		"src/op_kernel/scan_v3.cpp": {tag: "ascendc", src: `
+#include "scan_launch.h"
+#include "a5kit/host_workspace.h"
+__global__ __aicore__ void launchV3(SelScanShape sh) {
+    static const int cores = 32;
+    auto x = sh.batch + sh.length + int64_t(kSlotAux) + cores + a5kit::kAlign;
+    (void)x;
+}
+`},
+		"src/op_plugin/scan_plugin.cpp": {tag: "cpp", src: `
+#include "../op_kernel/scan_launch.h"
+#include "a5kit/host_workspace.h"
+void* dispatchOp(SelScanShape sh) {
+    static a5kit::HostWorkspaceCache<int> wsCache;
+    if (sh.dim <= 0) return nullptr;
+    return wsCache.GetPtr(int(sh.batch));
+}
+`},
+		// 4. Separate TUs with same-named local classes & AscendC SIMT/VEC_SCOPE macros -> ZERO noise.
+		"src/simt/k1.asc": {tag: "ascendc", src: `
+#define LAUNCH_BOUND(x) __launch_bounds__(x)
+class LocalTile {
+public:
+    int slot_ = 0;
+    void Step() { slot_++; }
+};
+__simt_vf__ __aicore__ LAUNCH_BOUND(512) void simtA(int n) {
+    __VEC_SCOPE__ {
+        int cap = n;
+        cap++;
+    }
+}
+`},
+		"src/simt/k2.asc": {tag: "ascendc", src: `
+#define LAUNCH_BOUND(x) __launch_bounds__(x)
+class LocalTile {
+public:
+    int slot_ = 0;
+    void Step() { slot_ += 2; }
+};
+__simt_vf__ __aicore__ LAUNCH_BOUND(512) void simtB(int n) {
+    __VEC_SCOPE__ {
+        int cap = n;
+        cap += 2;
+    }
+}
+`},
+	}
+
+	irMap := make(map[string]*lang.FileIR, len(cppFiles))
+	for p, item := range cppFiles {
+		ir := cpp.AnalyzeWithTag(p, []byte(item.src), item.tag, false)
+		irMap[p] = &ir
+	}
+
+	sum := graph.AnalyzeStateSpread(irMap)
+	byState := map[string]graph.SharedStateItem{}
+	for _, st := range sum.SharedStates {
+		byState[st.Key] = st
+	}
+	byHost := map[string]graph.HostSpanItem{}
+	for _, h := range sum.HostSpans {
+		byHost[h.Key] = h
+	}
+
+	if mu, ok := byState["src/engine::Engine.mu_"]; !ok || mu.Files != 3 || mu.WriteFiles != 3 || mu.Kind != "lock" {
+		t.Fatalf("Engine.mu_ = %+v (ok=%v), want files=3 writeFiles=3 kind=lock", mu, ok)
+	}
+	if slots, ok := byState["src/engine::Engine.slots_"]; !ok || slots.Files != 3 || slots.WriteFiles != 3 {
+		t.Fatalf("Engine.slots_ = %+v (ok=%v), want files=3 writeFiles=3", slots, ok)
+	}
+	if ep, ok := byState["src/engine::Engine.sub_.epoch_"]; !ok || ep.Files != 2 || ep.WriteFiles != 2 {
+		t.Fatalf("Engine.sub_.epoch_ = %+v (ok=%v), want files=2 writeFiles=2", ep, ok)
+	}
+	if st, ok := byState["src/engine::Pipeline.stage_"]; !ok || st.Files != 2 || st.WriteFiles != 2 {
+		t.Fatalf("Pipeline.stage_ = %+v (ok=%v), want files=2 writeFiles=2", st, ok)
+	}
+	if h, ok := byHost["src/engine::Engine"]; !ok || h.Files != 3 || h.Methods != 3 {
+		t.Fatalf("HostSpan Engine = %+v (ok=%v), want files=3 methods=3", h, ok)
+	}
+	if h, ok := byHost["src/engine::Pipeline"]; !ok || h.Files != 2 || h.Methods != 2 {
+		t.Fatalf("HostSpan Pipeline = %+v (ok=%v), want files=2 methods=2", h, ok)
+	}
+	for _, wantGlobal := range []struct {
+		key        string
+		writeFiles int
+	}{
+		{"include::g_mode", 1},
+		{"include::g_inflight", 1},
+		{"include::g_hdr_leak", 1},
+	} {
+		g, ok := byState[wantGlobal.key]
+		if !ok || g.Files != 2 || g.WriteFiles != wantGlobal.writeFiles {
+			t.Fatalf("%s = %+v (ok=%v), want files=2 writeFiles=%d", wantGlobal.key, g, ok, wantGlobal.writeFiles)
+		}
+	}
+
+	// Verify strict zero false positives on const/constexpr, .cpp internal linkage, POD DTOs, and a5kit.
+	for _, forbidden := range []string{
+		"src/engine::g_single_only",
+		"src/engine::file_private",
+		"src/engine::anon_private",
+		"include::kStatSlotMain",
+		"include::kEvtStatsRead",
+		"include::kTag",
+		"common/a5kit::kAlign",
+		"common/a5kit::UbArena.offset",
+		"common/a5kit::HostWorkspaceCache.mu_",
+		"src/op_kernel::SelScanShape.batch",
+		"src/op_kernel::kSlotAux",
+		"src/simt::LocalTile.slot_",
+		"src/simt::LAUNCH_BOUND",
+		"src/simt::cap",
+	} {
+		if bad, exists := byState[forbidden]; exists {
+			t.Fatalf("forbidden C++ symbol %s must not be reported: %+v", forbidden, bad)
+		}
+	}
+	for _, forbiddenHost := range []string{
+		"common/a5kit::a5kit",
+		"common/a5kit::UbArena",
+		"common/a5kit::HostWorkspaceCache",
+		"src/simt::LocalTile",
+	} {
+		if bad, exists := byHost[forbiddenHost]; exists {
+			t.Fatalf("forbidden C++ host %s must not be reported: %+v", forbiddenHost, bad)
+		}
 	}
 }

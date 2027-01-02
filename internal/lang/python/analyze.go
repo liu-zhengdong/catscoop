@@ -450,6 +450,7 @@ func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 	w.walk(tree.RootNode(), "", nil)
 	lang.RecordStateSurface(&ir, w.containers.Count(), w.remStores, w.asyncEntries)
 	lang.EmitDualStateFinding(&ir, "python", "python/dual-state-fallback", relPath, w.allowed)
+	collectPyStateScope(tree.RootNode(), tree.Language(), src, &ir)
 	return ir
 }
 
