@@ -34,6 +34,7 @@ var (
 		"Store": true, "Swap": true, "CompareAndSwap": true, "Add": true,
 		"Delete": true, "LoadOrStore": true, "LoadAndDelete": true, "Clear": true, "Do": true,
 	}
+	goLockAction = map[string]int{"Lock": 1, "RLock": 1, "TryLock": 1, "TryRLock": 1, "Unlock": -1, "RUnlock": -1}
 )
 
 // collectGoStateScope extracts per-file struct field skeletons, field/package-var
@@ -47,6 +48,8 @@ func collectGoStateScope(file *ast.File, ir *lang.FileIR) {
 	refs := map[string]bool{}
 	hostMethods := map[string]int{}
 	hostPtrMethods := map[string]int{}
+	var lockProxies []lang.LockProxyDecl
+	proxyCalls := map[string]bool{}
 
 	for _, decl := range file.Decls {
 		if gd, ok := decl.(*ast.GenDecl); ok {
@@ -57,25 +60,33 @@ func collectGoStateScope(file *ast.File, ir *lang.FileIR) {
 		if !ok {
 			continue
 		}
+		recvType := ""
 		if fn.Recv != nil && len(fn.Recv.List) > 0 {
-			recvType := fn.Recv.List[0].Type
-			if rt := extractLocalTypeName(recvType); rt != "" {
+			rtExpr := fn.Recv.List[0].Type
+			if rt := extractLocalTypeName(rtExpr); rt != "" {
+				recvType = rt
 				hostMethods[rt]++
-				_, isPtr := recvType.(*ast.StarExpr)
-				if isPtr {
+				if _, isPtr := rtExpr.(*ast.StarExpr); isPtr {
 					hostPtrMethods[rt]++
 				}
 			}
 		}
 		if fn.Body != nil {
-			collectGoFuncStateRefs(fn, refs)
+			cbParams := collectGoFuncStateRefs(fn, refs, proxyCalls)
+			if lp, ok := collectGoLockProxy(fn, recvType, cbParams); ok {
+				lockProxies = append(lockProxies, lp)
+			}
 		}
 	}
 	if len(decls) == 0 && len(refs) == 0 && len(hostMethods) == 0 {
 		return
 	}
 
-	scope := &lang.StateScope{Decls: decls}
+	scope := &lang.StateScope{
+		Decls:       decls,
+		LockProxies: lockProxies,
+		ProxyCalls:  slices.Sorted(maps.Keys(proxyCalls)),
+	}
 	for _, k := range slices.Sorted(maps.Keys(refs)) {
 		scope.Refs = append(scope.Refs, lang.StateRef{Target: k, Write: refs[k]})
 	}
@@ -137,26 +148,19 @@ func classifyGoFieldKind(expr ast.Expr) string {
 	}
 	_, isPtr := expr.(*ast.StarExpr)
 	base := unwrapStarExpr(expr)
-	if _, ok := base.(*ast.ChanType); ok {
+	switch b := base.(type) {
+	case *ast.ChanType:
 		return "sync"
-	}
-	if _, isMap := base.(*ast.MapType); isMap {
+	case *ast.MapType, *ast.ArrayType, *ast.FuncType:
 		return "mut"
-	}
-	if _, isArr := base.(*ast.ArrayType); isArr {
-		return "mut"
-	}
-	if _, isFn := base.(*ast.FuncType); isFn {
-		return "mut"
-	}
-	if id, ok := base.(*ast.Ident); ok {
-		if k, found := goIdentTypeKinds[id.Name]; found {
+	case *ast.Ident:
+		if k, found := goIdentTypeKinds[b.Name]; found {
 			return k
 		}
 		if isPtr {
-			return "ptr:" + id.Name
+			return "ptr:" + b.Name
 		}
-		return "sub:" + id.Name
+		return "sub:" + b.Name
 	}
 	s := strings.TrimPrefix(types.ExprString(base), "*")
 	if k, found := goQualifiedTypeKinds[s]; found {
@@ -243,17 +247,19 @@ func selectorChain(expr ast.Expr) (string, []string) {
 	return id.Name, rev
 }
 
-func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
+func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool, proxyCalls map[string]bool) map[string]bool {
 	prefixes := map[string]string{}
 	ptrVars := map[string]bool{}
 	locals := map[string]bool{}
-	bindFieldList := func(fl *ast.FieldList, typed bool) {
+	cbParams := map[string]bool{}
+	bindFieldList := func(fl *ast.FieldList, typed, collectFuncs bool) {
 		if fl == nil {
 			return
 		}
 		for _, f := range fl.List {
 			tName := ""
 			_, isPtr := f.Type.(*ast.StarExpr)
+			_, isFunc := f.Type.(*ast.FuncType)
 			if typed {
 				tName = extractLocalTypeName(f.Type)
 			}
@@ -263,14 +269,17 @@ func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 					prefixes[n.Name] = tName
 					ptrVars[n.Name] = isPtr
 				}
+				if collectFuncs && isFunc && n.Name != "_" {
+					cbParams[n.Name] = true
+				}
 			}
 		}
 	}
-	bindFieldList(fn.Recv, true)
-	bindFieldList(fn.Type.Params, true)
-	bindFieldList(fn.Type.Results, false)
+	bindFieldList(fn.Recv, true, false)
+	bindFieldList(fn.Type.Params, true, true)
+	bindFieldList(fn.Type.Results, false, false)
 
-	written, indirectWrite, callFuns := collectFuncWritesAndCalls(fn.Body, locals, prefixes, ptrVars)
+	written, indirectWrite, callFuns := collectFuncWritesAndCalls(fn.Body, locals, prefixes, ptrVars, proxyCalls)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
 			if !locals[id.Name] && written[id] {
@@ -300,9 +309,10 @@ func collectGoFuncStateRefs(fn *ast.FuncDecl, refs map[string]bool) {
 		}
 		return true
 	})
+	return cbParams
 }
 
-func collectFuncWritesAndCalls(body *ast.BlockStmt, locals map[string]bool, prefixes map[string]string, ptrVars map[string]bool) (map[ast.Node]bool, map[ast.Node]bool, map[ast.Node]bool) {
+func collectFuncWritesAndCalls(body *ast.BlockStmt, locals map[string]bool, prefixes map[string]string, ptrVars map[string]bool, proxyCalls map[string]bool) (map[ast.Node]bool, map[ast.Node]bool, map[ast.Node]bool) {
 	written := map[ast.Node]bool{}
 	indirectWrite := map[ast.Node]bool{}
 	callFuns := map[ast.Node]bool{}
@@ -328,13 +338,103 @@ func collectFuncWritesAndCalls(body *ast.BlockStmt, locals map[string]bool, pref
 			if id, ok := s.Fun.(*ast.Ident); ok && id.Name == "delete" && len(s.Args) >= 1 {
 				markWriteTarget(s.Args[0], written, indirectWrite, true)
 			}
-			if sel, ok := s.Fun.(*ast.SelectorExpr); ok && goMutatingMethods[sel.Sel.Name] {
-				markWriteTarget(sel.X, written, indirectWrite, true)
+			if sel, ok := s.Fun.(*ast.SelectorExpr); ok {
+				if goMutatingMethods[sel.Sel.Name] {
+					markWriteTarget(sel.X, written, indirectWrite, true)
+				} else if root, chain := selectorChain(sel); len(s.Args) > 0 && len(chain) >= 1 && prefixes[root] != "" {
+					proxyCalls[prefixes[root]+"."+strings.Join(chain, ".")] = true
+				}
 			}
 		}
 		return true
 	})
 	return written, indirectWrite, callFuns
+}
+
+func anyArgRefsParam(args []ast.Expr, cbParams map[string]bool) bool {
+	return slices.ContainsFunc(args, func(arg ast.Expr) bool {
+		found := false
+		ast.Inspect(arg, func(n ast.Node) bool {
+			if _, isGo := n.(*ast.GoStmt); isGo {
+				return false
+			}
+			if id, ok := n.(*ast.Ident); ok && cbParams[id.Name] {
+				found = true
+			}
+			return !found
+		})
+		return found
+	})
+}
+
+// collectGoLockProxy detects methods that acquire a receiver lock and synchronously invoke
+// a caller-supplied callback parameter while that lock is held, or forward the callback to
+// another method on the same receiver.
+func collectGoLockProxy(fn *ast.FuncDecl, recvType string, cbParams map[string]bool) (lang.LockProxyDecl, bool) {
+	if recvType == "" || len(cbParams) == 0 || len(fn.Recv.List[0].Names) == 0 || fn.Recv.List[0].Names[0].Name == "_" {
+		return lang.LockProxyDecl{}, false
+	}
+	recvName := fn.Recv.List[0].Names[0].Name
+
+	proxiedLocks, forwards, deferredLocks := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	recvSel := func(expr ast.Expr) (string, string, bool) {
+		r, chain := selectorChain(expr)
+		if r != recvName {
+			return "", "", false
+		}
+		return recvType + "." + strings.Join(chain[:len(chain)-1], "."), chain[len(chain)-1], len(chain) >= 2
+	}
+
+	var walk func(ast.Node, map[string]bool)
+	walk = func(root ast.Node, held map[string]bool) {
+		ast.Inspect(root, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.GoStmt, *ast.FuncLit:
+				return false
+			case *ast.BlockStmt:
+				if x != root {
+					walk(x, maps.Clone(held))
+					return false
+				}
+			case *ast.DeferStmt:
+				path, meth, hasField := recvSel(x.Call.Fun)
+				if hasField && goLockAction[meth] < 0 && held[path] {
+					deferredLocks[path] = true
+					return false
+				}
+			case *ast.CallExpr:
+				if id, ok := x.Fun.(*ast.Ident); ok && cbParams[id.Name] {
+					maps.Copy(proxiedLocks, held)
+					maps.Copy(proxiedLocks, deferredLocks)
+					return true
+				}
+				path, meth, hasField := recvSel(x.Fun)
+				act := goLockAction[meth]
+				if hasField && act > 0 {
+					held[path] = true
+					return false
+				}
+				if hasField && act < 0 {
+					delete(held, path)
+					return false
+				}
+				if meth != "" && anyArgRefsParam(x.Args, cbParams) {
+					forwards[strings.TrimSuffix(path, ".")+"."+meth] = true
+				}
+			}
+			return true
+		})
+	}
+	walk(fn.Body, map[string]bool{})
+
+	if len(proxiedLocks)+len(forwards) == 0 {
+		return lang.LockProxyDecl{}, false
+	}
+	return lang.LockProxyDecl{
+		Method:   recvType + "." + fn.Name.Name,
+		Locks:    slices.Sorted(maps.Keys(proxiedLocks)),
+		Forwards: slices.Sorted(maps.Keys(forwards)),
+	}, true
 }
 
 func collectAssignTargets(s *ast.AssignStmt, locals map[string]bool, prefixes map[string]string, ptrVars map[string]bool, written, indirectWrite map[ast.Node]bool) {

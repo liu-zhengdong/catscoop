@@ -748,3 +748,122 @@ func Normalize(c ServerCfg) ServerCfg {
 		t.Fatalf("TotalSpread = %d, want 4", sum.TotalSpread)
 	}
 }
+
+func TestAnalyzeStateSpread_GoLockProxyPropagation(t *testing.T) {
+	t.Parallel()
+	files := analyzeGoMap(map[string]string{
+		"internal/svc/manager.go": `package svc
+import "sync"
+type subState struct {
+	mu sync.Mutex
+}
+func (s *subState) withSubLock(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn()
+}
+type Manager struct {
+	mu  sync.Mutex
+	sub subState
+	cb  func()
+}
+func (m *Manager) withLock(fn func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fn()
+}
+func (m *Manager) withLockChecked(ok bool, fn func() error) error {
+	m.mu.Lock()
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	err := fn()
+	m.mu.Unlock()
+	return err
+}
+func (m *Manager) withForwardedLock(fn func()) {
+	m.withLock(fn)
+}
+func (m *Manager) withWrappedForwardLock(fn func() error) error {
+	var err error
+	m.withLock(func() { err = fn() })
+	return err
+}
+// Negative cases: must NOT attribute Manager.mu to callers.
+func (m *Manager) RegisterCallback(fn func()) {
+	m.mu.Lock()
+	m.cb = fn
+	m.mu.Unlock()
+}
+func (m *Manager) RunAfterUnlock(fn func()) {
+	m.mu.Lock()
+	m.mu.Unlock()
+	fn()
+}
+func (m *Manager) SpawnAsync(fn func()) {
+	m.mu.Lock()
+	go fn()
+	m.mu.Unlock()
+}
+func (m *Manager) ForEachNoLock(fn func()) {
+	fn()
+}
+`,
+		"internal/svc/caller1.go": `package svc
+func (m *Manager) A() {
+	m.withLock(func() {})
+	m.sub.withSubLock(func() {})
+}
+`,
+		"internal/svc/caller2.go": `package svc
+func (m *Manager) noop() {}
+func (m *Manager) B() {
+	m.withLock(m.noop)
+	m.sub.withSubLock(m.noop)
+}
+`,
+		"internal/svc/caller3.go": `package svc
+func (m *Manager) C() {
+	_ = m.withLockChecked(true, func() error { return nil })
+	m.sub.withSubLock(func() {})
+}
+`,
+		"internal/svc/caller4.go": `package svc
+func (m *Manager) D() {
+	m.withForwardedLock(func() {})
+}
+`,
+		"internal/svc/caller5.go": `package svc
+func (m *Manager) E() {
+	_ = m.withWrappedForwardLock(func() error { return nil })
+}
+`,
+		// Caller using only negative-case methods must NOT be counted as holding Manager.mu.
+		"internal/svc/clean_caller.go": `package svc
+func (m *Manager) Clean() {
+	m.RegisterCallback(func() {})
+	m.RunAfterUnlock(func() {})
+	m.SpawnAsync(func() {})
+	m.ForEachNoLock(func() {})
+}
+`,
+	})
+
+	sum := graph.AnalyzeStateSpread(files)
+	byKey := map[string]graph.SharedStateItem{}
+	for _, st := range sum.SharedStates {
+		byKey[st.Key] = st
+	}
+
+	// Manager.mu: manager.go + caller1..caller5 = 6 files / 6 writeFiles (clean_caller.go excluded!)
+	mu, ok := byKey["internal/svc::Manager.mu"]
+	if !ok || mu.Files != 6 || mu.WriteFiles != 6 || mu.Spread != 11 {
+		t.Fatalf("Manager.mu = %+v (ok=%v), want files=6 writeFiles=6 spread=11", mu, ok)
+	}
+	// Manager.sub.mu: caller1..caller3 = 3 files / 3 writeFiles => spread = (3-3) + 2*(3-2) = 2.
+	subMu, ok := byKey["internal/svc::Manager.sub.mu"]
+	if !ok || subMu.Files != 3 || subMu.WriteFiles != 3 || subMu.Spread != 2 {
+		t.Fatalf("Manager.sub.mu = %+v (ok=%v), want files=3 writeFiles=3 spread=2", subMu, ok)
+	}
+}

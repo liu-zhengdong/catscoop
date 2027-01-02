@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 18
+const AnalyzerVersion = 19
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family and C/C++/CUDA/AscendC dialects into "cpp" so cross-file imports
@@ -108,12 +108,24 @@ type HostSpan struct {
 	PtrMethods int    `json:"pm,omitempty"`
 }
 
+// LockProxyDecl records a method that acquires one or more receiver locks while
+// synchronously executing a caller-supplied callback parameter (e.g. withLock(fn func())),
+// or forwards that callback to another method on the same receiver. Graph aggregation
+// attributes those locks to caller files so generic lock closures cannot mask state spread.
+type LockProxyDecl struct {
+	Method   string   `json:"m"`           // e.g. "Engine.withStateLock"
+	Locks    []string `json:"l,omitempty"` // e.g. ["Engine.mu"]
+	Forwards []string `json:"f,omitempty"` // e.g. ["Engine.withBaseLock"]
+}
+
 // StateScope holds per-file state declarations, accesses, and host method spans
 // for package/module-level shared mutable state and host spread aggregation.
 type StateScope struct {
-	Decls []StateFieldDecl `json:"d,omitempty"`
-	Refs  []StateRef       `json:"r,omitempty"`
-	Hosts []HostSpan       `json:"h,omitempty"`
+	Decls       []StateFieldDecl `json:"d,omitempty"`
+	Refs        []StateRef       `json:"r,omitempty"`
+	Hosts       []HostSpan       `json:"h,omitempty"`
+	LockProxies []LockProxyDecl  `json:"lp,omitempty"`
+	ProxyCalls  []string         `json:"pc,omitempty"`
 }
 
 // FileIR is the single canonical structural representation produced by every

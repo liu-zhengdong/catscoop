@@ -85,6 +85,7 @@ type goPkgSchema struct {
 	structDeclFile map[string]string
 	pkgVars        map[string]declMeta
 	stateful       map[string]bool
+	lockProxies    []lang.LockProxyDecl
 }
 
 func analyzeStateSpread(files map[string]*lang.FileIR, impIdx *importIndex) StateSpreadSummary {
@@ -167,6 +168,7 @@ func buildGoPkgSchema(pkgFiles []*lang.FileIR) goPkgSchema {
 		if ir.StateScope == nil {
 			continue
 		}
+		sc.lockProxies = append(sc.lockProxies, ir.StateScope.LockProxies...)
 		for _, d := range ir.StateScope.Decls {
 			if d.Owner == "" {
 				if _, exists := sc.pkgVars[d.Name]; !exists {
@@ -176,8 +178,6 @@ func buildGoPkgSchema(pkgFiles []*lang.FileIR) goPkgSchema {
 			}
 			if sc.structDecls[d.Owner] == nil {
 				sc.structDecls[d.Owner] = map[string]declMeta{}
-			}
-			if _, exists := sc.structDeclFile[d.Owner]; !exists {
 				sc.structDeclFile[d.Owner] = ir.Path
 			}
 			if _, exists := sc.structDecls[d.Owner][d.Name]; !exists {
@@ -206,39 +206,80 @@ func buildGoPkgSchema(pkgFiles []*lang.FileIR) goPkgSchema {
 	return sc
 }
 
+func (sc goPkgSchema) walkStructPrefix(parts []string) (curType, prefix, leaf string, ok bool) {
+	if len(parts) < 2 {
+		return "", "", "", false
+	}
+	curType, prefix = parts[0], parts[0]
+	for _, seg := range parts[1 : len(parts)-1] {
+		kind := sc.structDecls[curType][seg].kind
+		if target, isPtr := strings.CutPrefix(kind, "ptr:"); isPtr && sc.structDecls[target] != nil {
+			curType, prefix = target, target
+		} else if subT, isSub := strings.CutPrefix(kind, "sub:"); isSub && sc.structDecls[subT] != nil {
+			curType, prefix = subT, prefix+"."+seg
+		} else {
+			return "", "", "", false
+		}
+	}
+	return curType, prefix, parts[len(parts)-1], true
+}
+
 // resolveFieldPath resolves dotted selector paths ("Type.f1.f2"), redirecting ptr:<Target>
 // references to the true owner (e.g. turnRunner.e.mu -> Engine.mu) while keeping value-embedded
 // sub:<Sub> paths under their parent (e.g. Server.remoteState.groups).
 func (sc goPkgSchema) resolveFieldPath(parts []string) (owner, symbol, kind, declFile string, ok bool) {
-	curType, prefix := parts[0], parts[0]
-	for i := 1; i < len(parts); i++ {
-		meta, exists := sc.structDecls[curType][parts[i]]
-		if !exists {
-			return "", "", "", "", false
-		}
-		if i < len(parts)-1 {
-			if target, isPtr := strings.CutPrefix(meta.kind, "ptr:"); isPtr && sc.structDecls[target] != nil {
-				curType, prefix = target, target
-				continue
-			}
-			if subT, isSub := strings.CutPrefix(meta.kind, "sub:"); isSub && sc.structDecls[subT] != nil {
-				curType, prefix = subT, prefix+"."+parts[i]
-				continue
-			}
-		}
-		rootOwner, _, _ := strings.Cut(prefix, ".")
-		return rootOwner, prefix + "." + parts[i], meta.kind, meta.declFile, true
+	curType, prefix, leaf, ok := sc.walkStructPrefix(parts)
+	if !ok {
+		return "", "", "", "", false
 	}
-	return "", "", "", "", false
+	meta, exists := sc.structDecls[curType][leaf]
+	if !exists {
+		return "", "", "", "", false
+	}
+	rootOwner, _, _ := strings.Cut(prefix, ".")
+	return rootOwner, prefix + "." + leaf, meta.kind, meta.declFile, true
+}
+
+// buildLockProxyMap computes the transitive lock set acquired around callbacks for
+// every lock-wrapper method in a Go package (bounded to 3 hops).
+func (sc goPkgSchema) buildLockProxyMap() map[string]map[string]bool {
+	type proxyEdge struct{ src, recvType, prefix, target string }
+	direct := map[string]map[string]bool{}
+	var edges []proxyEdge
+	for _, lp := range sc.lockProxies {
+		set := direct[lp.Method]
+		if set == nil {
+			set = map[string]bool{}
+			direct[lp.Method] = set
+		}
+		for _, lk := range lp.Locks {
+			set[lk] = true
+		}
+		for _, fwd := range lp.Forwards {
+			if recvType, prefix, targetMeth, ok := sc.walkStructPrefix(strings.Split(fwd, ".")); ok {
+				edges = append(edges, proxyEdge{src: lp.Method, recvType: recvType, prefix: prefix, target: recvType + "." + targetMeth})
+			}
+		}
+	}
+	for range 3 {
+		for _, e := range edges {
+			for lk := range direct[e.target] {
+				direct[e.src][remapLockPath(lk, e.recvType, e.prefix)] = true
+			}
+		}
+	}
+	return direct
+}
+
+func remapLockPath(lockPath, recvType, prefix string) string {
+	return prefix + strings.TrimPrefix(lockPath, recvType)
 }
 
 func analyzeGoPackageSpread(pkgDir string, pkgFiles []*lang.FileIR) ([]SharedStateItem, []HostSpanItem) {
 	slices.SortFunc(pkgFiles, func(a, b *lang.FileIR) int { return cmp.Compare(a.Path, b.Path) })
 	sc := buildGoPkgSchema(pkgFiles)
-	modName := pkgDir
-	if len(pkgFiles) > 0 && pkgFiles[0].Module != "" {
-		modName = pkgFiles[0].Module
-	}
+	proxyLocks := sc.buildLockProxyMap()
+	modName := cmp.Or(pkgFiles[0].Module, pkgDir)
 
 	stateMap := map[string]*stateAcc{}
 	touchState := func(owner, symbol, kind, declFile, filePath string, write bool) {
@@ -270,11 +311,7 @@ func analyzeGoPackageSpread(pkgDir string, pkgFiles []*lang.FileIR) ([]SharedSta
 		for _, h := range ir.StateScope.Hosts {
 			acc := hostMap[h.Type]
 			if acc == nil {
-				df := sc.structDeclFile[h.Type]
-				if df == "" {
-					df = ir.Path
-				}
-				acc = &hostAcc{pkg: pkgDir, module: modName, lang: "go", typ: h.Type, declFile: df, files: map[string]bool{}, ptrFiles: map[string]bool{}}
+				acc = &hostAcc{pkg: pkgDir, module: modName, lang: "go", typ: h.Type, declFile: cmp.Or(sc.structDeclFile[h.Type], ir.Path), files: map[string]bool{}, ptrFiles: map[string]bool{}}
 				hostMap[h.Type] = acc
 			}
 			acc.files[ir.Path] = true
@@ -285,14 +322,20 @@ func analyzeGoPackageSpread(pkgDir string, pkgFiles []*lang.FileIR) ([]SharedSta
 		}
 		for _, ref := range ir.StateScope.Refs {
 			parts := strings.Split(ref.Target, ".")
-			if len(parts) == 1 {
-				if meta, ok := sc.pkgVars[parts[0]]; ok {
-					touchState("", parts[0], meta.kind, meta.declFile, ir.Path, ref.Write)
-				}
-				continue
-			}
-			if owner, symbol, kind, declFile, ok := sc.resolveFieldPath(parts); ok {
+			if meta, ok := sc.pkgVars[ref.Target]; len(parts) == 1 && ok {
+				touchState("", parts[0], meta.kind, meta.declFile, ir.Path, ref.Write)
+			} else if owner, symbol, kind, declFile, ok := sc.resolveFieldPath(parts); ok {
 				touchState(owner, symbol, kind, declFile, ir.Path, ref.Write)
+			}
+		}
+		for _, call := range ir.StateScope.ProxyCalls {
+			if recvType, prefix, meth, ok := sc.walkStructPrefix(strings.Split(call, ".")); ok {
+				for lk := range proxyLocks[recvType+"."+meth] {
+					remapped := remapLockPath(lk, recvType, prefix)
+					if owner, symbol, kind, declFile, ok := sc.resolveFieldPath(strings.Split(remapped, ".")); ok && kind == "lock" {
+						touchState(owner, symbol, kind, declFile, ir.Path, true)
+					}
+				}
 			}
 		}
 	}
