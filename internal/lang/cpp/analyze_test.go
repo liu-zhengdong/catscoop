@@ -258,6 +258,13 @@ func TestPreprocStringsSplitFuncHeadersAndBraceCtor(t *testing.T) {
 			wantFuncs: []string{"Task::host"},
 			wantMinL:  5,
 		},
+		{
+			name: "ascendc-unparenthesized-if-macro",
+			src: "__global__ __aicore__ void mix_k(int n) {\n    if ASCEND_IS_AIV {\n        ++n;\n    }\n    if ASCEND_IS_AIC {\n        --n;\n    }\n}\n",
+			wantImps:  0,
+			wantFuncs: []string{"mix_k"},
+			wantMinL:  8,
+		},
 	}
 	for _, tc := range cases {
 		ir := Analyze("op.cpp", []byte(tc.src), false)

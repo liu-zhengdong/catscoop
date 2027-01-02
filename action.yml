@@ -58,7 +58,7 @@ runs:
         # Fallback: build CLI directly from action checkout when no prebuilt release exists yet
         echo "No prebuilt release found for ${CATSCOOP_VERSION}; building CLI from source..."
         (cd "${ACTION_PATH}" && CGO_ENABLED=0 go build \
-          -tags "grammar_subset grammar_subset_go grammar_subset_java grammar_subset_typescript grammar_subset_tsx grammar_subset_python grammar_subset_rust grammar_subset_swift" \
+          -tags "grammar_subset grammar_subset_go grammar_subset_java grammar_subset_typescript grammar_subset_tsx grammar_subset_python grammar_subset_rust grammar_subset_swift grammar_subset_cpp" \
           -trimpath -ldflags "-s -w" -o "${BIN}" ./cmd/catscoop)
         echo "${RUNNER_TEMP}" >> "$GITHUB_PATH"
 

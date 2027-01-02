@@ -4,8 +4,83 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
+
+	gts "github.com/odvcencio/gotreesitter"
+	gtscpp "github.com/odvcencio/gotreesitter/grammars/cpp"
 
 	"github.com/liu-zhengdong/catscoop/internal/lang"
+)
+
+var (
+	initOnce sync.Once
+	cppPool  *gts.ParserPool
+)
+
+func getPool() *gts.ParserPool {
+	initOnce.Do(func() {
+		cppPool = gts.NewParserPool(gtscpp.Language())
+	})
+	return cppPool
+}
+
+var (
+	branchNodes = map[string]bool{
+		"if_statement":           true,
+		"for_statement":          true,
+		"for_range_loop":         true,
+		"while_statement":        true,
+		"do_statement":           true,
+		"switch_statement":       true,
+		"case_statement":         true,
+		"catch_clause":           true,
+		"conditional_expression": true,
+	}
+	deviceKernelQualifiers = map[string]bool{
+		"__global__":      true,
+		"__aicore__":      true,
+		"__device__":      true,
+		"__simd_vf__":     true,
+		"__simd_callee__": true,
+		"__kernel":        true,
+	}
+	maskedQualifiers = map[string]bool{
+		"__global__":      true,
+		"__aicore__":      true,
+		"__device__":      true,
+		"__host__":        true,
+		"__simd_vf__":     true,
+		"__simd_callee__": true,
+		"__kernel":        true,
+		"__ubuf__":        true,
+		"__gm__":          true,
+		"__cbuf__":        true,
+		"__ca__":          true,
+		"__cb__":          true,
+		"__cc__":          true,
+		"__shared__":      true,
+		"__constant__":    true,
+		"__managed__":     true,
+		"__forceinline__": true,
+	}
+	testMacroNames = map[string]bool{
+		"TEST": true, "TEST_F": true, "TEST_P": true, "TYPED_TEST": true,
+		"TYPED_TEST_P": true, "TEST_CASE": true, "SCENARIO": true,
+	}
+	dataDeclaratorNodes = map[string]bool{
+		"field_identifier": true, "array_declarator": true, "pointer_declarator": true,
+		"reference_declarator": true, "init_declarator": true, "bitfield_clause": true,
+		"function_declarator": true,
+	}
+	nonFieldQuals = map[string]bool{"static": true, "constexpr": true, "typedef": true}
+	skipFieldDeclNodes = map[string]bool{"virtual": true, "friend_declaration": true, "function_declarator": true}
+	wrapperDeclarators = map[string]bool{
+		"pointer_declarator": true, "reference_declarator": true,
+		"parenthesized_declarator": true, "attributed_declarator": true,
+	}
+	leafNameNodes = map[string]bool{
+		"identifier": true, "field_identifier": true, "destructor_name": true, "operator_name": true,
+	}
 )
 
 // ModuleOf derives a logical C/C++/CUDA/AscendC module bucket from directory layout.
@@ -17,733 +92,438 @@ func ModuleOf(relPath string) string {
 	return dir
 }
 
-type scopeKind uint8
-
-const (
-	scopeNamespace scopeKind = iota + 1
-	scopeType
-	scopeExtern
-	scopeEnum
-	scopeFunc
-	scopeOther
-)
-
-type scopeFrame struct {
-	kind       scopeKind
-	name       string
-	display    string
-	line       int
-	fields     int
-	branches   int
-	kernel     bool
-	braceDepth int
-}
-
-type ppFrame struct {
-	baseScopeLen   int
-	baseBraceDepth int
-	branchSaved    bool
-	branchScopes   []scopeFrame
-	branchDepth    int
-}
-
-type nestDepth struct {
-	paren, bracket, angle int
-}
-
-var (
-	parenDelta   = [tokPreproc + 1]int{tokLParen: 1, tokRParen: -1}
-	bracketDelta = [tokPreproc + 1]int{tokLBracket: 1, tokRBracket: -1}
-	angleDelta   = [tokPreproc + 1]int{tokLT: 1, tokGT: -1}
-	braceDelta   = [tokPreproc + 1]int{tokLBrace: 1, tokRBrace: -1}
-)
-
-func (d *nestDepth) step(k tokKind) bool {
-	d.paren = max(0, d.paren+parenDelta[k])
-	d.bracket = max(0, d.bracket+bracketDelta[k])
-	if d.paren == 0 && d.bracket == 0 {
-		d.angle = max(0, d.angle+angleDelta[k])
-	}
-	return d.paren == 0 && d.bracket == 0 && d.angle == 0
-}
-
-var (
-	nonFuncKeywords = map[string]bool{
-		"if": true, "for": true, "while": true, "switch": true, "catch": true,
-		"return": true, "co_return": true, "sizeof": true, "alignof": true,
-		"decltype": true, "static_assert": true, "typedef": true, "using": true,
-		"else": true, "do": true, "goto": true, "delete": true, "new": true,
-		"case": true, "default": true, "throw": true, "co_await": true,
-		"alignas": true, "__attribute__": true, "__declspec": true, "noexcept": true,
-	}
-	branchKeywords = map[string]bool{
-		"if": true, "for": true, "while": true, "switch": true, "case": true, "catch": true,
-	}
-	testMacroNames = map[string]bool{
-		"TEST": true, "TEST_F": true, "TEST_P": true, "TYPED_TEST": true,
-		"TYPED_TEST_P": true, "TEST_CASE": true, "SCENARIO": true,
-	}
-	attrMacrosWithParens = map[string]bool{
-		"alignas": true, "__attribute__": true, "__declspec": true, "__launch_bounds__": true,
-	}
-	nonFieldKeywords = map[string]bool{
-		"typedef": true, "using": true, "static_assert": true, "friend": true,
-		"static": true, "constexpr": true, "enum": true, "template": true, "virtual": true,
-	}
-	trailingFuncQuals = map[string]bool{
-		"const": true, "volatile": true, "override": true, "final": true,
-		"mutable": true, "noexcept": true, "try": true,
-	}
-)
-
 // Analyze parses a C/C++ source file with default "cpp" language tag.
 func Analyze(relPath string, src []byte, isTest bool) lang.FileIR {
 	return AnalyzeWithTag(relPath, src, "cpp", isTest)
 }
 
-// AnalyzeWithTag parses a C / C++ / CUDA / AscendC file into canonical FileIR
-// using a pure-Go zero-CGO lexical and structural scanner.
+// AnalyzeWithTag parses a C / C++ / CUDA / AscendC file into canonical FileIR via gotreesitter/cpp.
 func AnalyzeWithTag(relPath string, src []byte, langTag string, isTest bool) lang.FileIR {
 	ir := lang.InitFileIR(relPath, langTag, ModuleOf(relPath), src, isTest)
 	if len(src) == 0 {
 		return ir
 	}
-	lr := lex(src)
-	ir.Imports = lr.imports
-	p := cppParser{
+	masked, kernelMacros := maskDeviceQualifiers(src)
+	tree, err := getPool().Parse(masked)
+	if err != nil || tree == nil {
+		if err != nil {
+			ir.ParseError = err.Error()
+		}
+		return ir
+	}
+	defer tree.Release()
+
+	w := cppWalker{
 		ir:           &ir,
+		l:            tree.Language(),
+		origSrc:      src,
+		masked:       masked,
 		langTag:      langTag,
 		relPath:      relPath,
 		isTest:       isTest,
 		allowed:      lang.AllowLines(src),
-		kernelMacros: lr.kernelMacros,
+		kernelMacros: kernelMacros,
 	}
-	p.run(lr.tokens)
+	w.walk(tree.RootNode(), "")
 	return ir
 }
 
-type cppParser struct {
+// maskDeviceQualifiers collects object-like macro aliases of device qualifiers (e.g. `#define A5KIT_INLINE __aicore__ inline`),
+// replaces non-standard GPU/NPU qualifiers with equal-length spaces outside `#define` lines, and normalizes
+// unparenthesized macro conditions like `if ASCEND_IS_AIV {` to equal-length `if (1)           {` so
+// gotreesitter/cpp parses standard C++ cleanly while preserving 1:1 byte offsets and line numbers.
+func maskDeviceQualifiers(src []byte) ([]byte, map[string]bool) {
+	kernelMacros := map[string]bool{}
+	out := append([]byte(nil), src...)
+	n := len(out)
+	atLineStart := true
+	prevWord := ""
+	for i := 0; i < n; {
+		ch := out[i]
+		if ch == '\n' {
+			atLineStart = true
+			prevWord = ""
+			i++
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' {
+			i++
+			continue
+		}
+		if ch == '#' && atLineStart {
+			i = scanDefineDirective(out, i, kernelMacros)
+			atLineStart = true
+			prevWord = ""
+			continue
+		}
+		atLineStart = false
+		if !isIdentStart(ch) {
+			prevWord = ""
+			i++
+			continue
+		}
+		start := i
+		for i++; i < n && isIdentCont(out[i]); i++ {
+		}
+		word := string(out[start:i])
+		if maskedQualifiers[word] || kernelMacros[word] {
+			blankSlice(out[start:i])
+			continue
+		}
+		if prevWord == "if" && word != "constexpr" && len(word) >= 3 && nextNonSpaceIs(out, i, '{') {
+			blankSlice(out[start:i])
+			copy(out[start:], "(1)")
+		}
+		prevWord = word
+	}
+	return out, kernelMacros
+}
+
+func scanDefineDirective(buf []byte, start int, kernelMacros map[string]bool) int {
+	n := len(buf)
+	end := start
+	for end < n {
+		if buf[end] == '\n' {
+			if end > start && buf[end-1] == '\\' {
+				end++
+				continue
+			}
+			end++
+			break
+		}
+		end++
+	}
+	line := strings.TrimSpace(string(buf[start+1 : end]))
+	if kw, rest := splitIdent(line); kw == "define" {
+		name, body := splitIdent(strings.TrimSpace(rest))
+		if name != "" && !strings.HasPrefix(body, "(") {
+			for _, f := range strings.Fields(body) {
+				if deviceKernelQualifiers[f] || kernelMacros[f] {
+					kernelMacros[name] = true
+					break
+				}
+			}
+		}
+	}
+	return end
+}
+
+func blankSlice(b []byte) {
+	for i := range b {
+		b[i] = ' '
+	}
+}
+
+func nextNonSpaceIs(b []byte, i int, want byte) bool {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') {
+		i++
+	}
+	return i < len(b) && b[i] == want
+}
+
+type cppWalker struct {
 	ir           *lang.FileIR
+	l            *gts.Language
+	origSrc      []byte
+	masked       []byte
 	langTag      string
 	relPath      string
 	isTest       bool
 	allowed      map[int]bool
 	kernelMacros map[string]bool
-	scopes       []scopeFrame
-	ppStack      []ppFrame
 }
 
-func (p *cppParser) topScope() *scopeFrame {
-	if len(p.scopes) == 0 {
-		return nil
-	}
-	return &p.scopes[len(p.scopes)-1]
-}
-
-func (p *cppParser) activeFunc() *scopeFrame {
-	for i := len(p.scopes) - 1; i >= 0; i-- {
-		if p.scopes[i].kind == scopeFunc {
-			return &p.scopes[i]
-		}
-	}
-	return nil
-}
-
-func (p *cppParser) activeType() string {
-	var parts []string
-	for i := range p.scopes {
-		if p.scopes[i].kind == scopeType && p.scopes[i].name != "" {
-			parts = append(parts, p.scopes[i].name)
-		}
-	}
-	return strings.Join(parts, "::")
-}
-
-func (p *cppParser) run(tokens []token) {
-	var stmt []token
-	var depth nestDepth
-	initBraceDepth := 0
-	for _, tok := range tokens {
-		if tok.kind == tokPreproc {
-			p.handlePreproc(tok.pp, &stmt, &depth)
-			continue
-		}
-		if fn := p.activeFunc(); fn != nil {
-			p.stepFuncBody(fn, tok)
-			continue
-		}
-		if top := p.topScope(); top != nil && (top.kind == scopeEnum || top.kind == scopeOther) {
-			top.braceDepth += braceDelta[tok.kind]
-			if top.braceDepth == 0 {
-				p.scopes = p.scopes[:len(p.scopes)-1]
-			}
-			continue
-		}
-		if initBraceDepth > 0 {
-			initBraceDepth += braceDelta[tok.kind]
-			stmt = append(stmt, tok)
-			continue
-		}
-		if parenDelta[tok.kind] != 0 || bracketDelta[tok.kind] != 0 {
-			depth.step(tok.kind)
-			stmt = append(stmt, tok)
-			continue
-		}
-		if depth.paren > 0 || depth.bracket > 0 {
-			stmt = append(stmt, tok)
-			continue
-		}
-		switch tok.kind {
-		case tokSemi:
-			if top := p.topScope(); top != nil && top.kind == scopeType {
-				top.fields += countStructFields(stmt)
-			}
-			stmt = stmt[:0]
-		case tokLBrace:
-			clean := stripAccessLabels(stmt)
-			if isCtorInitBrace(clean) {
-				initBraceDepth = 1
-				stmt = append(stmt, tok)
-				continue
-			}
-			stmt = stmt[:0]
-			p.openBlock(clean, tok.line)
-		case tokRBrace:
-			stmt = stmt[:0]
-			p.closeScope()
-		default:
-			if tok.kind == tokColon && len(stmt) == 1 && isAccessKeyword(stmt[0]) {
-				stmt = stmt[:0]
-				continue
-			}
-			stmt = append(stmt, tok)
-		}
-	}
-}
-
-func (p *cppParser) stepFuncBody(fn *scopeFrame, tok token) {
-	if d := braceDelta[tok.kind]; d != 0 {
-		fn.braceDepth += d
-		if fn.braceDepth == 0 {
-			if !p.isTest {
-				p.ir.Functions = append(p.ir.Functions, lang.FuncInfo{
-					Name:        fn.name,
-					DisplayName: fn.display,
-					Line:        fn.line,
-					EndLine:     tok.line,
-					LOC:         max(1, tok.line-fn.line+1),
-					Branches:    fn.branches,
-					Kernel:      fn.kernel,
-				})
-			}
-			p.scopes = p.scopes[:len(p.scopes)-1]
-		}
+func (w *cppWalker) walk(n *gts.Node, curType string) {
+	if n == nil {
 		return
 	}
-	if !p.isTest && (tok.kind == tokQuestion || (tok.kind == tokIdent && branchKeywords[tok.text])) {
-		fn.branches++
-		p.ir.Branches++
+	t := n.Type(w.l)
+	if !w.isTest && branchNodes[t] {
+		w.ir.Branches++
+	}
+	switch t {
+	case "preproc_include":
+		w.collectInclude(n)
+		return
+	case "struct_specifier", "class_specifier", "union_specifier":
+		if body := n.ChildByFieldName("body", w.l); body != nil {
+			w.inspectType(n, body, curType)
+			return
+		}
+	case "enum_specifier":
+		if body := n.ChildByFieldName("body", w.l); body != nil {
+			if name := lang.FieldText(n, w.l, "name", w.masked); curType == "" && name != "" {
+				w.ir.TopSymbols = append(w.ir.TopSymbols, name)
+			}
+			return
+		}
+	case "function_definition":
+		w.inspectFunction(n, curType)
+		return
+	case "call_expression":
+		if w.isTest && testMacroNames[lang.FieldText(n, w.l, "function", w.masked)] {
+			w.ir.TestCases++
+		}
+	}
+	for i := 0; i < n.ChildCount(); i++ {
+		w.walk(n.Child(i), curType)
 	}
 }
 
-func (p *cppParser) closeScope() {
-	top := p.topScope()
-	if top == nil {
+func (w *cppWalker) collectInclude(n *gts.Node) {
+	p := n.ChildByFieldName("path", w.l)
+	if p == nil {
 		return
 	}
-	if top.kind == scopeType {
-		if top.fields >= 20 {
-			p.ir.ClassFields = append(p.ir.ClassFields, lang.ClassInfo{
-				Name: top.name, Fields: top.fields, Line: top.line,
-			})
+	raw := strings.TrimSpace(p.Text(w.origSrc))
+	ln := int(n.StartPoint().Row) + 1
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		if spec := strings.TrimSpace(raw[1 : len(raw)-1]); spec != "" {
+			w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: spec, Runtime: true})
 		}
-		if !p.isTest && top.fields >= 30 && !lang.IsAllowedLine(p.allowed, top.line) {
-			p.ir.Findings = append(p.ir.Findings, lang.Finding{
-				Rule:     "cpp/wide-struct",
-				Severity: lang.SeverityWarn,
-				Lang:     p.langTag,
-				File:     p.relPath,
-				Line:     top.line,
-				Symbol:   top.name,
-				Detail:   fmt.Sprintf("结构体/类 %s 含 %d 个数据成员（≥30），疑似状态过载或 God Struct", top.name, top.fields),
-			})
+	} else if len(raw) >= 2 && raw[0] == '<' && raw[len(raw)-1] == '>' {
+		if spec := strings.TrimSpace(raw[1 : len(raw)-1]); spec != "" {
+			w.ir.Imports = append(w.ir.Imports, lang.ImportRef{Line: ln, Spec: "<" + spec + ">", Runtime: false})
 		}
 	}
-	p.scopes = p.scopes[:len(p.scopes)-1]
 }
 
-// handlePreproc protects scope and brace balance across split-brace #if/#else/#endif blocks
-// (both inside functions and across conditional function/block headers) without dropping
-// complete definitions from alternate preprocessor branches.
-func (p *cppParser) handlePreproc(pk ppKind, stmt *[]token, depth *nestDepth) {
-	topDepth := func() int {
-		if len(p.scopes) == 0 {
+func (w *cppWalker) inspectType(n, body *gts.Node, curType string) {
+	name := lang.FieldText(n, w.l, "name", w.masked)
+	if name != "" && curType == "" {
+		w.ir.TopSymbols = append(w.ir.TopSymbols, name)
+	}
+	nextType := name
+	if curType != "" && name != "" {
+		nextType = curType + "::" + name
+	} else if nextType == "" {
+		nextType = curType
+	}
+	fields := 0
+	for i := 0; i < body.NamedChildCount(); i++ {
+		ch := body.NamedChild(i)
+		if ch.Type(w.l) == "field_declaration" {
+			fields += countFieldDecl(ch, w.l, w.masked)
+		}
+	}
+	ln := int(n.StartPoint().Row) + 1
+	if name != "" && fields >= 20 {
+		w.ir.ClassFields = append(w.ir.ClassFields, lang.ClassInfo{
+			Name: name, Fields: fields, Line: ln,
+		})
+	}
+	if !w.isTest && name != "" && fields >= 30 && !lang.IsAllowedLine(w.allowed, ln) {
+		w.ir.Findings = append(w.ir.Findings, lang.Finding{
+			Rule:     "cpp/wide-struct",
+			Severity: lang.SeverityWarn,
+			Lang:     w.langTag,
+			File:     w.relPath,
+			Line:     ln,
+			Symbol:   name,
+			Detail:   fmt.Sprintf("结构体/类 %s 含 %d 个数据成员（≥30），疑似状态过载或 God Struct", name, fields),
+		})
+	}
+	for i := 0; i < body.ChildCount(); i++ {
+		w.walk(body.Child(i), nextType)
+	}
+}
+
+func countFieldDecl(n *gts.Node, l *gts.Language, src []byte) int {
+	for i := 0; i < n.ChildCount(); i++ {
+		ch := n.Child(i)
+		t := ch.Type(l)
+		if skipFieldDeclNodes[t] || ((t == "storage_class_specifier" || t == "type_qualifier") && nonFieldQuals[strings.TrimSpace(ch.Text(src))]) {
 			return 0
 		}
-		return p.scopes[len(p.scopes)-1].braceDepth
 	}
-	switch pk {
-	case ppIf:
-		p.ppStack = append(p.ppStack, ppFrame{
-			baseScopeLen:   len(p.scopes),
-			baseBraceDepth: topDepth(),
-		})
-	case ppElif, ppElse:
-		if len(p.ppStack) == 0 {
-			return
+	count := 0
+	for i := 0; i < n.NamedChildCount(); i++ {
+		ch := n.NamedChild(i)
+		if isMethodProtoDeclarator(ch, l) {
+			return 0
 		}
-		top := &p.ppStack[len(p.ppStack)-1]
-		if len(p.scopes) > top.baseScopeLen || (len(p.scopes) == top.baseScopeLen && topDepth() != top.baseBraceDepth) {
-			if !top.branchSaved {
-				top.branchSaved = true
-				top.branchDepth = topDepth()
-				if len(p.scopes) > top.baseScopeLen {
-					top.branchScopes = append([]scopeFrame(nil), p.scopes[top.baseScopeLen:]...)
-				}
-			}
-			p.scopes = p.scopes[:top.baseScopeLen]
-			if len(p.scopes) > 0 {
-				p.scopes[len(p.scopes)-1].braceDepth = top.baseBraceDepth
-			}
-			*stmt = (*stmt)[:0]
-			*depth = nestDepth{}
-		}
-	case ppEndif:
-		if len(p.ppStack) == 0 {
-			return
-		}
-		top := p.ppStack[len(p.ppStack)-1]
-		p.ppStack = p.ppStack[:len(p.ppStack)-1]
-		if top.branchSaved && len(p.scopes) == top.baseScopeLen && topDepth() == top.baseBraceDepth {
-			if len(top.branchScopes) > 0 {
-				p.scopes = append(p.scopes, top.branchScopes...)
-			} else if len(p.scopes) > 0 {
-				p.scopes[len(p.scopes)-1].braceDepth = top.branchDepth
-			}
+		if dataDeclaratorNodes[ch.Type(l)] {
+			count++
 		}
 	}
-}
-
-// isCtorInitBrace reports whether an upcoming `{` opens a C++11 brace member initializer
-// inside a constructor initializer list (e.g. `Task(int n) : x{n} { ... }`).
-func isCtorInitBrace(hdr []token) bool {
-	if len(hdr) < 4 || (hdr[len(hdr)-1].kind != tokIdent && hdr[len(hdr)-1].kind != tokGT) {
-		return false
-	}
-	if _, _, isType := matchTypeDecl(hdr); isType {
-		return false
-	}
-	return findPostParamClause(hdr, true) >= 0
-}
-
-func findPostParamClause(hdr []token, colonOnly bool) int {
-	var d nestDepth
-	seenParamClose := false
-	for i, t := range hdr {
-		top := d.step(t.kind)
-		seenParamClose = seenParamClose || (t.kind == tokRParen && top)
-		if seenParamClose && top && (t.kind == tokColon || (!colonOnly && ((t.kind == tokOp && t.text == "->") || (t.kind == tokIdent && t.text == "requires")))) {
-			return i
-		}
-	}
-	return -1
-}
-
-func (p *cppParser) openBlock(hdr []token, braceLine int) {
-	if len(hdr) == 0 || hasTopLevelAssign(hdr) {
-		p.scopes = append(p.scopes, scopeFrame{kind: scopeOther, line: braceLine, braceDepth: 1})
-		return
-	}
-	if len(hdr) == 2 && hdr[0].kind == tokIdent && hdr[0].text == "extern" && hdr[1].kind == tokString {
-		p.scopes = append(p.scopes, scopeFrame{kind: scopeExtern})
-		return
-	}
-	if nsName, ok := matchNamespace(hdr); ok {
-		p.scopes = append(p.scopes, scopeFrame{kind: scopeNamespace, name: nsName})
-		return
-	}
-	curType := p.activeType()
-	if enumName, ok := matchEnum(hdr); ok {
-		if enumName != "" && curType == "" {
-			p.ir.TopSymbols = append(p.ir.TopSymbols, enumName)
-		}
-		p.scopes = append(p.scopes, scopeFrame{kind: scopeEnum, name: enumName, braceDepth: 1})
-		return
-	}
-	if typeName, typeLine, ok := matchTypeDecl(hdr); ok {
-		if typeName != "" && curType == "" {
-			p.ir.TopSymbols = append(p.ir.TopSymbols, typeName)
-		}
-		p.scopes = append(p.scopes, scopeFrame{kind: scopeType, name: typeName, line: typeLine})
-		return
-	}
-	if p.isTest && len(hdr) >= 3 && hdr[0].kind == tokIdent && testMacroNames[hdr[0].text] && hdr[1].kind == tokLParen {
-		p.ir.TestCases++
-		p.scopes = append(p.scopes, scopeFrame{
-			kind: scopeFunc, name: hdr[0].text, display: hdr[0].text, line: hdr[0].line, braceDepth: 1,
-		})
-		return
-	}
-	if fnName, dispName, startLine, params, kernel, ok := matchFuncDef(hdr, curType, p.kernelMacros); ok {
-		if !p.isTest && curType == "" && !strings.Contains(dispName, "::") && fnName != "" {
-			p.ir.TopSymbols = append(p.ir.TopSymbols, fnName)
-		}
-		if !p.isTest && !kernel {
-			lang.EmitFlagExplosion(p.ir, p.langTag, "cpp/flag-explosion", p.relPath, dispName, startLine, countCppBoolParams(params), p.allowed)
-		}
-		p.scopes = append(p.scopes, scopeFrame{
-			kind: scopeFunc, name: fnName, display: dispName, line: startLine, kernel: kernel, braceDepth: 1,
-		})
-		return
-	}
-	p.scopes = append(p.scopes, scopeFrame{kind: scopeOther, line: braceLine, braceDepth: 1})
-}
-
-func stripAccessLabels(toks []token) []token {
-	for len(toks) >= 2 && isAccessKeyword(toks[0]) && toks[1].kind == tokColon {
-		toks = toks[2:]
-	}
-	return toks
-}
-
-func isAccessKeyword(t token) bool {
-	return t.kind == tokIdent && (t.text == "public" || t.text == "private" || t.text == "protected")
-}
-
-func matchNamespace(hdr []token) (string, bool) {
-	i := 0
-	if i < len(hdr) && hdr[i].kind == tokIdent && hdr[i].text == "inline" {
-		i++
-	}
-	if i >= len(hdr) || hdr[i].kind != tokIdent || hdr[i].text != "namespace" {
-		return "", false
-	}
-	var parts []string
-	for _, t := range hdr[i+1:] {
-		if t.kind == tokIdent {
-			parts = append(parts, t.text)
-		}
-	}
-	return strings.Join(parts, "::"), true
-}
-
-func matchEnum(hdr []token) (string, bool) {
-	i := skipTemplatePrefix(hdr, 0)
-	if i >= len(hdr) || hdr[i].kind != tokIdent || hdr[i].text != "enum" || hasNonAttrParens(hdr[i+1:], false) {
-		return "", false
-	}
-	i++
-	if i < len(hdr) && hdr[i].kind == tokIdent && (hdr[i].text == "class" || hdr[i].text == "struct") {
-		i++
-	}
-	i = skipAttrs(hdr, i)
-	if i < len(hdr) && hdr[i].kind == tokIdent {
-		return hdr[i].text, true
-	}
-	return "", true
-}
-
-func matchTypeDecl(hdr []token) (name string, line int, ok bool) {
-	i := skipTemplatePrefix(hdr, 0)
-	for i < len(hdr) {
-		if hdr[i].kind == tokIdent && (hdr[i].text == "typedef" || hdr[i].text == "static") {
-			i++
-			continue
-		}
-		if next := skipAttrs(hdr, i); next != i {
-			i = next
-			continue
-		}
-		break
-	}
-	if i >= len(hdr) || hdr[i].kind != tokIdent || (hdr[i].text != "struct" && hdr[i].text != "class" && hdr[i].text != "union") {
-		return "", 0, false
-	}
-	rest := hdr[i+1:]
-	if hasNonAttrParens(rest, true) {
-		return "", 0, false
-	}
-	lastIdent := ""
-	for j := 0; j < len(rest) && rest[j].kind != tokColon; {
-		if next := skipAttrs(rest, j); next != j {
-			j = next
-			continue
-		}
-		if rest[j].kind == tokLT {
-			j = skipBalanced(rest, j, tokLT, tokGT)
-			continue
-		}
-		if rest[j].kind == tokIdent {
-			if rest[j].text != "final" {
-				lastIdent = rest[j].text
-			}
-			j++
-			continue
-		}
-		if rest[j].kind == tokColonColon {
-			j++
-			continue
-		}
-		return "", 0, false
-	}
-	return lastIdent, hdr[i].line, true
-}
-
-func matchFuncDef(
-	hdr []token,
-	curType string,
-	kernelMacros map[string]bool,
-) (name, display string, startLine int, params []token, kernel bool, ok bool) {
-	end := trimTrailingFuncClauses(hdr)
-	if end < 3 || hdr[end-1].kind != tokRParen {
-		return "", "", 0, nil, false, false
-	}
-	openIdx := matchBack(hdr, end-1, tokLParen, tokRParen)
-	if openIdx <= 0 {
-		return "", "", 0, nil, false, false
-	}
-	before := hdr[:openIdx]
-	fnName, qualPrefix, okName := extractFuncName(before)
-	if !okName || fnName == "" || nonFuncKeywords[fnName] {
-		return "", "", 0, nil, false, false
-	}
-	display = fnName
-	if qualPrefix != "" {
-		display = qualPrefix + "::" + fnName
-	} else if curType != "" {
-		display = curType + "::" + fnName
-	}
-	for _, t := range before {
-		if t.kind == tokIdent && (deviceKernelQualifiers[t.text] || kernelMacros[t.text]) {
-			kernel = true
-			break
-		}
-	}
-	return fnName, display, hdr[0].line, hdr[openIdx+1 : end-1], kernel, true
-}
-
-func trimTrailingFuncClauses(hdr []token) int {
-	limit := len(hdr)
-	if idx := findPostParamClause(hdr, false); idx >= 0 {
-		limit = idx
-	}
-	end := limit
-	for end > 0 {
-		t := hdr[end-1]
-		if (t.kind == tokIdent && trailingFuncQuals[t.text]) || (t.kind == tokOp && (t.text == "&" || t.text == "&&")) {
-			end--
-			continue
-		}
-		if t.kind == tokRParen {
-			if open := matchBack(hdr, end-1, tokLParen, tokRParen); open > 0 && hdr[open-1].kind == tokIdent &&
-				(hdr[open-1].text == "noexcept" || attrMacrosWithParens[hdr[open-1].text]) {
-				end = open - 1
-				continue
-			}
-		}
-		if t.kind == tokRBracket {
-			if open := matchBack(hdr, end-1, tokLBracket, tokRBracket); open >= 0 {
-				end = open
-				continue
-			}
-		}
-		break
-	}
-	return end
-}
-
-func extractFuncName(before []token) (name, qualPrefix string, ok bool) {
-	i := len(before) - 1
-	if i < 0 {
-		return "", "", false
-	}
-	for k := max(0, i-3); k <= i; k++ {
-		if before[k].kind == tokIdent && before[k].text == "operator" {
-			var op strings.Builder
-			op.WriteString("operator")
-			for j := k + 1; j <= i; j++ {
-				op.WriteString(before[j].text)
-			}
-			return op.String(), collectQualPrefix(before, k), true
-		}
-	}
-	if before[i].kind == tokGT {
-		open := matchBack(before, i, tokLT, tokGT)
-		if open <= 0 {
-			return "", "", false
-		}
-		i = open - 1
-	}
-	if i < 0 || before[i].kind != tokIdent {
-		return "", "", false
-	}
-	name, nameIdx := before[i].text, i
-	if nameIdx > 0 && before[nameIdx-1].kind == tokTilde {
-		name = "~" + name
-		nameIdx--
-	}
-	return name, collectQualPrefix(before, nameIdx), true
-}
-
-func collectQualPrefix(toks []token, nameIdx int) string {
-	var parts []string
-	for j := nameIdx - 1; j >= 1 && toks[j].kind == tokColonColon; {
-		j--
-		if j >= 0 && toks[j].kind == tokGT {
-			open := matchBack(toks, j, tokLT, tokGT)
-			if open <= 0 {
-				break
-			}
-			j = open - 1
-		}
-		if j < 0 || toks[j].kind != tokIdent {
-			break
-		}
-		parts = append(parts, toks[j].text)
-		j--
-	}
-	for l, r := 0, len(parts)-1; l < r; l, r = l+1, r-1 {
-		parts[l], parts[r] = parts[r], parts[l]
-	}
-	return strings.Join(parts, "::")
-}
-
-func countCppBoolParams(params []token) int {
-	if len(params) == 0 {
-		return 0
-	}
-	var d nestDepth
-	count, start := 0, 0
-	checkParam := func(seg []token) {
-		for _, t := range seg {
-			if t.kind == tokAssign || t.kind == tokLT {
-				return
-			}
-			if t.kind == tokIdent && t.text == "bool" {
-				count++
-				return
-			}
-		}
-	}
-	for i, t := range params {
-		if d.step(t.kind) && t.kind == tokComma {
-			checkParam(params[start:i])
-			start = i + 1
-		}
-	}
-	checkParam(params[start:])
 	return count
 }
 
-func countStructFields(stmt []token) int {
-	clean := stripAccessLabels(stmt)
-	if len(clean) < 2 {
-		return 0
+func isMethodProtoDeclarator(n *gts.Node, l *gts.Language) bool {
+	if n == nil {
+		return false
 	}
-	var d nestDepth
-	commas := 0
-	hasIdent := false
-	for i := 0; i < len(clean); i++ {
-		t := clean[i]
-		topBefore := d.paren == 0 && d.bracket == 0 && d.angle == 0
-		if topBefore && t.kind == tokIdent && nonFieldKeywords[t.text] {
-			return 0
-		}
-		if topBefore {
-			if next := skipAttrs(clean, i); next != i {
-				i = next - 1
-				continue
-			}
-			if t.kind == tokLParen && !(i+1 < len(clean) && clean[i+1].kind == tokOp && clean[i+1].text == "*") {
-				return 0
-			}
-		}
-		if d.step(t.kind) && t.kind == tokComma {
-			commas++
-		}
-		if t.kind == tokIdent {
-			hasIdent = true
-		}
+	t := n.Type(l)
+	if t == "function_declarator" {
+		// Function pointer field `void (*cb)(int)` wraps `parenthesized_declarator` -> data field, not method.
+		decl := n.ChildByFieldName("declarator", l)
+		return decl == nil || decl.Type(l) != "parenthesized_declarator"
 	}
-	if !hasIdent {
-		return 0
-	}
-	return commas + 1
-}
-
-func hasTopLevelAssign(hdr []token) bool {
-	var d nestDepth
-	for i, t := range hdr {
-		if d.step(t.kind) && t.kind == tokAssign {
-			if i > 0 && hdr[i-1].kind == tokIdent && hdr[i-1].text == "operator" {
-				continue
-			}
-			return true
-		}
+	if t == "pointer_declarator" || t == "reference_declarator" {
+		return isMethodProtoDeclarator(n.ChildByFieldName("declarator", l), l)
 	}
 	return false
 }
 
-func skipTemplatePrefix(toks []token, i int) int {
-	for i < len(toks) && toks[i].kind == tokIdent && toks[i].text == "template" {
-		i++
-		if i < len(toks) && toks[i].kind == tokLT {
-			i = skipBalanced(toks, i, tokLT, tokGT)
+func (w *cppWalker) inspectFunction(n *gts.Node, curType string) {
+	decl := n.ChildByFieldName("declarator", w.l)
+	body := n.ChildByFieldName("body", w.l)
+	fnName, qualPrefix, paramList := extractDeclaratorInfo(decl, w.l, w.masked)
+	if w.isTest && testMacroNames[fnName] {
+		w.ir.TestCases++
+		if body != nil {
+			w.walk(body, curType)
+		}
+		return
+	}
+	if !w.isTest && fnName != "" {
+		display := fnName
+		if qualPrefix != "" {
+			display = qualPrefix + "::" + fnName
+		} else if curType != "" {
+			display = curType + "::" + fnName
+		}
+		if curType == "" && qualPrefix == "" {
+			w.ir.TopSymbols = append(w.ir.TopSymbols, fnName)
+		}
+		sigStart := expandLeadingMaskedStart(w.masked, int(n.StartByte()))
+		bodyStart := int(n.EndByte())
+		if body != nil {
+			bodyStart = int(body.StartByte())
+		}
+		kernel := hasDeviceKernelQualifier(w.origSrc[sigStart:bodyStart], w.kernelMacros)
+		startLn := int(n.StartPoint().Row) + 1
+		endLn := int(n.EndPoint().Row) + 1
+		w.ir.Functions = append(w.ir.Functions, lang.FuncInfo{
+			Name:        fnName,
+			DisplayName: display,
+			Line:        startLn,
+			EndLine:     endLn,
+			LOC:         max(1, endLn-startLn+1),
+			Branches:    lang.CountSubBranches(body, w.l, branchNodes),
+			Kernel:      kernel,
+		})
+		if !kernel {
+			lang.EmitFlagExplosion(w.ir, w.langTag, "cpp/flag-explosion", w.relPath, display, startLn, countBoolParams(paramList, w.l, w.masked), w.allowed)
 		}
 	}
-	return i
+	if body != nil {
+		w.walk(body, curType)
+	}
 }
 
-func skipAttrs(toks []token, i int) int {
-	for i < len(toks) {
-		if toks[i].kind == tokLBracket && i+1 < len(toks) && toks[i+1].kind == tokLBracket {
-			i = skipBalanced(toks, i, tokLBracket, tokRBracket)
-			continue
+func extractDeclaratorInfo(n *gts.Node, l *gts.Language, src []byte) (name, qualPrefix string, params *gts.Node) {
+	if n == nil {
+		return "", "", nil
+	}
+	t := n.Type(l)
+	if t == "function_declarator" {
+		name, qualPrefix = extractDeclName(n.ChildByFieldName("declarator", l), l, src)
+		return name, qualPrefix, n.ChildByFieldName("parameters", l)
+	}
+	if wrapperDeclarators[t] {
+		return extractDeclaratorInfo(n.ChildByFieldName("declarator", l), l, src)
+	}
+	for i := 0; i < n.NamedChildCount(); i++ {
+		if nm, qp, pm := extractDeclaratorInfo(n.NamedChild(i), l, src); nm != "" {
+			return nm, qp, pm
 		}
-		if toks[i].kind == tokIdent && attrMacrosWithParens[toks[i].text] && i+1 < len(toks) && toks[i+1].kind == tokLParen {
-			i = skipBalanced(toks, i+1, tokLParen, tokRParen)
+	}
+	return "", "", nil
+}
+
+func extractDeclName(n *gts.Node, l *gts.Language, src []byte) (name, qualPrefix string) {
+	if n == nil {
+		return "", ""
+	}
+	t := n.Type(l)
+	if leafNameNodes[t] {
+		return strings.TrimSpace(n.Text(src)), ""
+	}
+	if t == "template_function" {
+		return extractDeclName(n.ChildByFieldName("name", l), l, src)
+	}
+	if t == "qualified_identifier" {
+		scope := strings.TrimSpace(lang.FieldText(n, l, "scope", src))
+		innerName, innerScope := extractDeclName(n.ChildByFieldName("name", l), l, src)
+		return innerName, joinScope(scope, innerScope)
+	}
+	return strings.TrimSpace(n.Text(src)), ""
+}
+
+func joinScope(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	return a + "::" + b
+}
+
+// expandLeadingMaskedStart walks backwards across whitespace in the masked buffer
+// so device qualifiers masked immediately before `function_definition` (e.g.
+// `extern "C" __global__ __aicore__ void ...` or leading `__simd_vf__`) are included.
+func expandLeadingMaskedStart(masked []byte, pos int) int {
+	for pos > 0 {
+		c := masked[pos-1]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			pos--
 			continue
 		}
 		break
 	}
-	return i
+	return pos
 }
 
-func skipBalanced(toks []token, open int, openK, closeK tokKind) int {
-	if end := matchBalanced(toks, open, 1, openK, closeK); end >= 0 {
-		return end + 1
-	}
-	return len(toks)
-}
-
-func matchBack(toks []token, closeIdx int, openK, closeK tokKind) int {
-	return matchBalanced(toks, closeIdx, -1, closeK, openK)
-}
-
-func matchBalanced(toks []token, start, step int, enterK, leaveK tokKind) int {
-	depth := 0
-	for i := start; i >= 0 && i < len(toks); i += step {
-		if toks[i].kind == enterK {
-			depth++
-		} else if toks[i].kind == leaveK {
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-func hasNonAttrParens(toks []token, stopAtColon bool) bool {
-	for i := 0; i < len(toks) && !(stopAtColon && toks[i].kind == tokColon); i++ {
-		if next := skipAttrs(toks, i); next != i {
-			i = next - 1
+func hasDeviceKernelQualifier(sig []byte, kernelMacros map[string]bool) bool {
+	for i := 0; i < len(sig); {
+		if !isIdentStart(sig[i]) {
+			i++
 			continue
 		}
-		if toks[i].kind == tokLParen {
+		start := i
+		i++
+		for i < len(sig) && isIdentCont(sig[i]) {
+			i++
+		}
+		word := string(sig[start:i])
+		if deviceKernelQualifiers[word] || kernelMacros[word] {
 			return true
 		}
 	}
 	return false
+}
+
+func countBoolParams(params *gts.Node, l *gts.Language, src []byte) int {
+	if params == nil {
+		return 0
+	}
+	count := 0
+	for i := 0; i < params.NamedChildCount(); i++ {
+		p := params.NamedChild(i)
+		if p.Type(l) != "parameter_declaration" && p.Type(l) != "optional_parameter_declaration" {
+			continue
+		}
+		if ty := p.ChildByFieldName("type", l); ty != nil && strings.TrimSpace(ty.Text(src)) == "bool" {
+			count++
+		}
+	}
+	return count
+}
+
+func splitIdent(s string) (string, string) {
+	i := 0
+	for i < len(s) && isIdentCont(s[i]) {
+		i++
+	}
+	return s[:i], s[i:]
+}
+
+func isIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+func isIdentCont(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
 }

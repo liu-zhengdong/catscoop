@@ -45,7 +45,7 @@ jobs:
 
       - name: Cross-compile 5 zero-CGO single binaries
         env:
-          GO_TAGS: grammar_subset grammar_subset_go grammar_subset_java grammar_subset_typescript grammar_subset_tsx grammar_subset_python grammar_subset_rust grammar_subset_swift
+          GO_TAGS: grammar_subset grammar_subset_go grammar_subset_java grammar_subset_typescript grammar_subset_tsx grammar_subset_python grammar_subset_rust grammar_subset_swift grammar_subset_cpp
         run: |
           VERSION="${{ inputs.tag || github.ref_name }}"
           mkdir -p dist

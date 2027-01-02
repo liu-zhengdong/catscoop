@@ -118,7 +118,7 @@ internal/
 │   ├── python/          # gotreesitter(python) + 路由、可变默认参数与异常红线
 │   ├── rust/            # gotreesitter(rust) + crate 拓扑、#[cfg(test)] 与 todo! 红线
 │   ├── swift/           # gotreesitter(swift) + 模块拓扑、force-try 与空 catch 红线
-│   └── cpp/             # 纯 Go 零依赖 C/C++/CUDA/AscendC 词法结构扫描器（#include 拓扑、宏/限定符与设备热核识别）
+│   └── cpp/             # gotreesitter(cpp) + AscendC/CUDA 限定符遮罩、#include 拓扑与设备热核识别
 ├── graph/               # 语言无关图与度量：模块拓扑、Tarjan 环、分层越权、归一化查重、复杂度指数
 ├── store/               # SQLite WAL：repos / blob_ir / commits / repo_snapshots / bench_runs / ci_runs / custom_metrics
 ├── engine/              # Git 增量回放、并发解析、单向棘轮、.catscoop.json 规约、安全公式求值、跨平台探针、CI 报告/推送、Agent 协议
