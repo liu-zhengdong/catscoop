@@ -2,7 +2,7 @@ package lang
 
 // AnalyzerVersion bumps whenever FileIR semantics or AST probe logic changes,
 // invalidating stale SQLite blob_ir entries cleanly.
-const AnalyzerVersion = 14
+const AnalyzerVersion = 15
 
 // CanonicalLang collapses frontend JS/TS/TSX/Vue/ArkTS dialects into the shared "ts"
 // module-graph family and C/C++/CUDA/AscendC dialects into "cpp" so cross-file imports
@@ -16,6 +16,13 @@ func CanonicalLang(l string) string {
 	default:
 		return l
 	}
+}
+
+// IsStylesheetLang reports whether l is a declarative stylesheet language (e.g. CSS).
+// Stylesheets participate in per-file size, duplication, debt, and monolith checks
+// without inflating code BizLOC denominators (branchDensity, testDensity, testRatio).
+func IsStylesheetLang(l string) bool {
+	return CanonicalLang(l) == "css"
 }
 
 type Severity string

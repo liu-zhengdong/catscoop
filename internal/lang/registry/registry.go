@@ -6,6 +6,7 @@ import (
 
 	"github.com/liu-zhengdong/catscoop/internal/lang"
 	"github.com/liu-zhengdong/catscoop/internal/lang/cpp"
+	"github.com/liu-zhengdong/catscoop/internal/lang/css"
 	"github.com/liu-zhengdong/catscoop/internal/lang/golang"
 	"github.com/liu-zhengdong/catscoop/internal/lang/java"
 	"github.com/liu-zhengdong/catscoop/internal/lang/python"
@@ -74,9 +75,10 @@ var extLangMap = map[string]string{
 	".cu":    "cuda",
 	".cuh":   "cuda",
 	".asc":   "ascendc",
+	".css":   "css",
 }
 
-var ignoredFileSuffixes = []string{".d.ts", ".d.mts", ".d.cts", ".min.js", ".bundle.js"}
+var ignoredFileSuffixes = []string{".d.ts", ".d.mts", ".d.cts", ".min.js", ".bundle.js", ".min.css", ".bundle.css"}
 
 // DetectLanguage returns canonical language id or "".
 func DetectLanguage(relPath string) string {
@@ -137,6 +139,7 @@ var langAnalyzers = map[string]func(string, []byte, bool) lang.FileIR{
 	"cpp":     cpp.Analyze,
 	"cuda":    func(p string, s []byte, t bool) lang.FileIR { return cpp.AnalyzeWithTag(p, s, "cuda", t) },
 	"ascendc": func(p string, s []byte, t bool) lang.FileIR { return cpp.AnalyzeWithTag(p, s, "ascendc", t) },
+	"css":     css.Analyze,
 }
 
 func isCppTestSuffix(norm string) bool {

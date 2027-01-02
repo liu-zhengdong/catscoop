@@ -1,6 +1,7 @@
 package registry_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/liu-zhengdong/catscoop/internal/graph"
@@ -328,5 +329,52 @@ __simd_vf__ inline void CopyPastedReduce(__ubuf__ T* dst, __ubuf__ const T* src,
 	nativeInner := mixedInners["pkg/native"]
 	if len(nativeInner.Edges) != 2 || len(nativeInner.AllCycles) != 1 || len(nativeInner.AllCycles[0]) != 2 {
 		t.Errorf("mixed Go+H dir lost Go inner edges/cycles: %+v", nativeInner)
+	}
+}
+
+func TestCSSDetectionAndBizLOCIsolation(t *testing.T) {
+	t.Parallel()
+	if got := registry.DetectLanguage("web/src/components/Card.css"); got != "css" {
+		t.Fatalf("DetectLanguage(Card.css) = %q, want css", got)
+	}
+	for _, ignored := range []string{"web/dist/app.min.css", "web/vendor/theme.bundle.css"} {
+		if got := registry.DetectLanguage(ignored); got != "" {
+			t.Fatalf("expected %s to be ignored, got %q", ignored, got)
+		}
+	}
+
+	var repeated strings.Builder
+	for i := 0; i < 16; i++ {
+		repeated.WriteString("  padding: 12px 16px; border: 1px solid var(--hairline); background: var(--card);\n")
+	}
+	cssA, okA := registry.Analyze("web/src/components/A.css", []byte(".a {\n"+repeated.String()+"}\n"))
+	cssB, okB := registry.Analyze("web/src/components/B.css", []byte(".b {\n"+repeated.String()+"}\n"))
+	if !okA || !okB || cssA.Lang != "css" || cssB.Lang != "css" {
+		t.Fatalf("expected CSS analyze ok, got okA=%v okB=%v", okA, okB)
+	}
+	goBiz, _ := registry.Analyze("internal/app/main.go", []byte("package app\nfunc Run(x int) int {\n\tif x > 0 {\n\t\treturn 1\n\t}\n\treturn 0\n}\n"))
+	goTest, _ := registry.Analyze("internal/app/main_test.go", []byte("package app\nimport \"testing\"\nfunc TestRun(t *testing.T) {}\n"))
+
+	dup := graph.NewDuplicationTracker()
+	files := map[string]*lang.FileIR{
+		cssA.Path:   &cssA,
+		cssB.Path:   &cssB,
+		goBiz.Path:  &goBiz,
+		goTest.Path: &goTest,
+	}
+	for _, ir := range files {
+		if ir.Dup != nil {
+			dup.UpdateFile(ir.Path, ir.Lang, ir.Dup)
+		}
+	}
+	m, _, _ := graph.BuildSnapshot(files, dup, false)
+	if m.LangLOC["css"] != cssA.LOC+cssB.LOC {
+		t.Errorf("LangLOC[css] = %d, want %d", m.LangLOC["css"], cssA.LOC+cssB.LOC)
+	}
+	if m.BizFiles != 1 || m.BizLOC != goBiz.LOC {
+		t.Errorf("CSS polluted BizFiles/BizLOC: got files=%d loc=%d, want files=1 loc=%d", m.BizFiles, m.BizLOC, goBiz.LOC)
+	}
+	if m.DupLines < lang.DupWindowSize {
+		t.Errorf("expected CSS cross-file dupLines >= %d, got %d", lang.DupWindowSize, m.DupLines)
 	}
 }

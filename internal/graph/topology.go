@@ -143,6 +143,13 @@ func BuildSnapshot(files map[string]*lang.FileIR, dup *DuplicationTracker, build
 			m.LangTests[cl] += ir.TestCases
 			continue
 		}
+		if lang.IsStylesheetLang(cl) {
+			m.LangLOC[cl] += ir.LOC
+			if ir.LOC >= 1000 {
+				m.MonolithFiles++
+			}
+			continue
+		}
 		m.BizFiles++
 		m.BizLOC += ir.LOC
 		m.LangLOC[cl] += ir.LOC

@@ -1,0 +1,597 @@
+/* Sample 103 Two-Level Arc-Ring Chord Topology Card */
+.topo-card {
+  padding: 16px 18px;
+  margin-bottom: 14px;
+}
+
+.topo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.topo-crumb {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: var(--canvas);
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.topo-crumb-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--ink-strong);
+  font-weight: 560;
+  box-shadow: var(--card-shadow);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.topo-crumb-btn:hover {
+  background: var(--tile-selected);
+  color: var(--blue-ink);
+}
+
+.topo-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 1.04fr) minmax(320px, 0.96fr);
+  gap: 18px;
+  align-items: stretch;
+}
+
+.topo-canvas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--canvas);
+  border-radius: var(--r-md);
+  padding: 14px 10px 10px;
+  min-height: 388px;
+}
+
+.chord-svg {
+  display: block;
+  width: 100%;
+  max-width: 444px;
+  height: auto;
+  overflow: visible;
+}
+
+.chord-arc {
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.chord-edge {
+  fill: none;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.chord-lbl {
+  font-family: var(--font-mono);
+  font-size: 10.2px;
+  fill: var(--ink-2);
+  pointer-events: none;
+  user-select: none;
+}
+
+.chord-lbl.is-hi {
+  fill: var(--ink-strong);
+  font-weight: 660;
+}
+
+.chord-lbl.is-cyc {
+  fill: var(--danger-ink);
+  font-weight: 660;
+}
+
+.chord-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.chord-swatch {
+  width: 12px;
+  height: 2.5px;
+  border-radius: 999px;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 4px;
+}
+
+.chord-swatch.is-dash {
+  background: transparent;
+  border-top: 2px dashed var(--purple);
+  height: 0;
+}
+
+.topo-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.topo-stat {
+  background: var(--canvas);
+  border-radius: 10px;
+  padding: 9px 11px;
+  min-width: 0;
+}
+
+.topo-stat-k {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.topo-stat-v {
+  font-size: 18px;
+  font-weight: 680;
+  color: var(--ink-strong);
+  line-height: 1.25;
+  margin-top: 2px;
+}
+
+.topo-stat-s {
+  font-size: 11px;
+  color: var(--ink-2);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-focus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--tile-selected);
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--ink-strong);
+}
+
+.topo-edges {
+  display: flex;
+  flex-direction: column;
+  max-height: 274px;
+  overflow-y: auto;
+}
+
+.topo-edge {
+  padding: 7px 7px;
+  border-top: 1px solid var(--hairline);
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.topo-edge:first-child {
+  border-top: none;
+}
+
+.topo-edge:hover,
+.topo-edge.is-hi {
+  background: var(--hover);
+}
+
+.topo-edge-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.topo-edge-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-edge-syms {
+  padding-left: 48px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Bottom Two-Column Lists (No Zebra Striping!) */
+.grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 0.78fr);
+  gap: 14px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.section-title {
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--ink-strong);
+}
+
+.section-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.search-input {
+  height: 28px;
+  padding: 0 10px 0 28px;
+  border-radius: 7px;
+  background: var(--seg-bg);
+  border: 1px solid transparent;
+  font-size: 12.2px;
+  width: 100%;
+  min-width: 180px;
+}
+
+.search-input:focus {
+  background: var(--card);
+  border-color: var(--hairline);
+}
+
+.clean-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.clean-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 7px;
+  border-radius: 7px;
+  border-top: 1px solid var(--hairline);
+  transition: background 0.1s ease;
+}
+
+.clean-row:first-child {
+  border-top: none;
+}
+
+.clean-row:hover {
+  background: var(--hover);
+  text-decoration: none;
+}
+
+.clean-row.is-selected {
+  background: var(--selected);
+}
+
+.row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-title {
+  font-size: 12.8px;
+  font-weight: 540;
+  color: var(--ink-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-sub {
+  font-size: 11.8px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.file-path {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-sym {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bar-track {
+  width: 78px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--seg-bg);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.loc-num {
+  min-width: 72px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  white-space: nowrap;
+}
+
+/* 3-Column Author Health Ledger (Sample 087/090) */
+.author-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 8px;
+  border-top: 1px solid var(--hairline);
+  border-radius: 8px;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  transition: background 0.1s ease;
+}
+
+.author-row:first-child {
+  border-top: none;
+}
+
+.author-row:hover {
+  background: var(--hover);
+}
+
+.author-row.is-selected {
+  background: var(--selected);
+}
+
+.author-name {
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--ink-strong);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.author-handle {
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.author-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 1px;
+}
+
+.author-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: right;
+}
+
+.stat-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 48px;
+}
+
+.stat-col .sv {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--ink-strong);
+}
+
+.stat-col .sk {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+/* Footer */
+.site-footer {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.footer-brand img {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+/* Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  background: rgba(15, 14, 12, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.modal-card {
+  background: var(--card);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  width: 100%;
+  max-width: 460px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ink-2);
+  margin-bottom: 5px;
+}
+
+.field-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: var(--seg-bg);
+  border: 1px solid var(--hairline);
+  font-size: 13.5px;
+}
+
+.empty-state {
+  text-align: center;
+  padding: 36px 20px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+
+.spin {
+  animation: catscoop-spin 0.9s linear infinite;
+}
+
+@keyframes catscoop-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 1120px) {
+  .kpi-strip,
+  .evo-summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .topo-grid,
+  .grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .hero-banner {
+    padding: 15px 14px 40px;
+  }
+  .hero-inner {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .brand-meta-path {
+    max-width: 180px;
+  }
+  .wrap {
+    padding: 0 12px 36px;
+  }
+  .command-dock {
+    padding: 8px 10px;
+  }
+  .seg {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .kpi-strip,
+  .overview-summary,
+  .evo-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .repo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bar-track,
+  .file-sym {
+    display: none;
+  }
+  .author-stats {
+    gap: 10px;
+  }
+}

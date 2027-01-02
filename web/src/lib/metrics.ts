@@ -89,6 +89,8 @@ export function langDisplay(l: string): string {
       return "CUDA";
     case "ascendc":
       return "AscendC";
+    case "css":
+      return "CSS";
     default:
       return l.toUpperCase();
   }
@@ -118,6 +120,8 @@ export function langColor(l: string): string {
     case "cuda":
     case "ascendc":
       return "var(--lang-cpp)";
+    case "css":
+      return "var(--lang-css)";
     default:
       return "var(--ink-2)";
   }
